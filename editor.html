@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>News Editor — RSS Curator</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --surface: #ffffff;
+      --text: #1e293b;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --success: #16a34a;
+      --danger: #dc2626;
+      --border: #e2e8f0;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); padding: 16px; }
+    header {
+      max-width: 1100px; margin: 0 auto 20px; background: var(--surface);
+      padding: 16px 20px; border-radius: 12px; border: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+    }
+    header h1 { font-size: 1.3rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    select, button, input {
+      padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border);
+      font-size: 0.9rem; background: var(--surface); color: var(--text);
+    }
+    button.primary {
+      background: var(--primary); color: #fff; border: none; cursor: pointer; font-weight: 600;
+    }
+    button.primary:hover { background: var(--primary-hover); }
+    button.danger {
+      background: var(--danger); color: #fff; border: none; cursor: pointer; font-size: 0.8rem; padding: 6px 10px;
+    }
+    .grid {
+      max-width: 1100px; margin: 0 auto; display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 16px; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;
+    }
+    .card img { width: 100%; height: 160px; object-fit: cover; border-radius: 8px; background: #e2e8f0; }
+    .meta { font-size: 0.78rem; color: var(--muted); display: flex; justify-content: space-between; }
+    .card h2 { font-size: 1rem; line-height: 1.4; }
+    .card h2 a { color: var(--text); text-decoration: none; }
+    .card h2 a:hover { color: var(--primary); }
+    .card p { font-size: 0.88rem; color: #475569; line-height: 1.45; }
+    .card-footer { display: flex; gap: 8px; align-items: center; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border); }
+    .card-footer select { flex: 1; }
+    .status-bar {
+      max-width: 1100px; margin: 0 auto 14px; font-size: 0.88rem; color: var(--muted);
+    }
+    .tabs { max-width: 1100px; margin: 0 auto 14px; display: flex; gap: 8px; }
+    .tab-btn {
+      padding: 8px 16px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface); cursor: pointer; font-weight: 600;
+    }
+    .tab-btn.active { background: var(--text); color: #fff; border-color: var(--text); }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; background: #0f172a; color: #fff;
+      padding: 10px 16px; border-radius: 8px; font-size: 0.88rem; display: none; z-index: 100;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>📰 News Editor</h1>
+    <div class="controls">
+      <select id="feedSelect"></select>
+      <button class="primary" onclick="loadRssFeed()">Load Feed</button>
+      <a href="reader.html" style="font-size:0.88rem; color:var(--primary); text-decoration:none; font-weight:600;">Open Reader →</a>
+    </div>
+  </header>
+
+  <div class="tabs">
+    <button class="tab-btn active" id="tabRss" onclick="switchView('rss')">RSS Feeds</button>
+    <button class="tab-btn" id="tabCurated" onclick="switchView('curated')">Forwarded Items</button>
+  </div>
+
+  <div class="status-bar" id="statusBar">Select an RSS feed to load articles.</div>
+  <main class="grid" id="articlesGrid"></main>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // Replace with your deployed Google Apps Script Web App URL
+    const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxwevkjaANMQ0Ec5ruc6j0bfwt7rxVI7quLeTMkmFsSSLI9FI8DVGiGGQ2Qm2TqN_dQ-w/exec';
+
+    const CATEGORIES = [
+      'Top Stories',
+      'India',
+      'Telangana',
+      'World',
+      'Business',
+      'Technology',
+      'Sports',
+      'Entertainment'
+    ];
+
+    const RSS_FEEDS = [
+      { name: 'The Hindu — Top News', url: 'https://www.thehindu.com/news/feeder/default.rss' },
+      { name: 'Times of India — Top Stories', url: 'https://timesofindia.indiatimes.com/rssfeedstopstories.cms' },
+      { name: 'LiveMint — News', url: 'https://www.livemint.com/rss/news' },
+      { name: 'NDTV — Top Stories', url: 'https://feeds.feedburner.com/ndtvnews-top-stories' },
+      { name: 'BBC News — World', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
+      { name: 'TechCrunch', url: 'https://techcrunch.com/feed/' }
+    ];
+
+    const feedSelect = document.getElementById('feedSelect');
+    const grid = document.getElementById('articlesGrid');
+    const statusBar = document.getElementById('statusBar');
+
+    RSS_FEEDS.forEach((f, i) => {
+      const opt = document.createElement('option');
+      opt.value = i;
+      opt.textContent = f.name;
+      feedSelect.appendChild(opt);
+    });
+
+    function showToast(msg, isError = false) {
+      const toast = document.getElementById('toast');
+      toast.textContent = msg;
+      toast.style.background = isError ? '#dc2626' : '#0f172a';
+      toast.style.display = 'block';
+      setTimeout(() => (toast.style.display = 'none'), 3000);
+    }
+
+    function stripHtml(html) {
+      const div = document.createElement('div');
+      div.innerHTML = html || '';
+      return (div.textContent || div.innerText || '').trim().slice(0, 180);
+    }
+
+    function switchView(view) {
+      document.getElementById('tabRss').classList.toggle('active', view === 'rss');
+      document.getElementById('tabCurated').classList.toggle('active', view === 'curated');
+      if (view === 'rss') loadRssFeed();
+      else loadCuratedItems();
+    }
+
+    async function loadRssFeed() {
+      const feed = RSS_FEEDS[feedSelect.value];
+      statusBar.textContent = `Loading ${feed.name}...`;
+      grid.innerHTML = '';
+
+      try {
+        const apiUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed.url)}`;
+        const res = await fetch(apiUrl);
+        const data = await res.json();
+
+        if (data.status !== 'ok') throw new Error('Feed parse failed');
+
+        const sourceName = data.feed.title || feed.name;
+        statusBar.textContent = `Showing ${data.items.length} articles from ${sourceName}`;
+
+        data.items.forEach((item, idx) => {
+          const thumb = item.thumbnail || (item.enclosure && item.enclosure.link) || '';
+          const desc = stripHtml(item.description);
+          const card = document.createElement('article');
+          card.className = 'card';
+
+          const catOptions = CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
+
+          card.innerHTML = `
+            <div>
+              ${thumb ? `<img src="${thumb}" alt="" onerror="this.style.display='none'">` : ''}
+              <div class="meta" style="margin-top:8px;">
+                <span>${sourceName}</span>
+                <span>${item.pubDate ? item.pubDate.slice(0, 16) : ''}</span>
+              </div>
+              <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
+              <p style="margin-top:6px;">${desc}...</p>
+            </div>
+            <div class="card-footer">
+              <select id="cat_${idx}">${catOptions}</select>
+              <button class="primary" id="btn_${idx}">Add to Reader</button>
+            </div>
+          `;
+
+          grid.appendChild(card);
+
+          document.getElementById(`btn_${idx}`).addEventListener('click', () => {
+            const category = document.getElementById(`cat_${idx}`).value;
+            sendToReader({
+              title: item.title,
+              link: item.link,
+              description: desc,
+              pubDate: item.pubDate || '',
+              source: sourceName,
+              category: category,
+              thumbnail: thumb
+            }, document.getElementById(`btn_${idx}`));
+          });
+        });
+      } catch (err) {
+        statusBar.textContent = 'Could not load feed. Try another source or check network.';
+      }
+    }
+
+    async function sendToReader(item, btn) {
+      if (SCRIPT_URL.includes('YOUR_GOOGLE_APPS_SCRIPT')) {
+        showToast('Please paste your Apps Script URL into SCRIPT_URL first.', true);
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+
+      try {
+        const res = await fetch(SCRIPT_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'add', item })
+        });
+        const data = await res.json();
+
+        if (data.status === 'ok') {
+          btn.textContent = 'Added ✓';
+          btn.style.background = '#16a34a';
+          showToast(`Forwarded to "${item.category}"`);
+        } else if (data.status === 'exists') {
+          btn.textContent = 'Already Added';
+          showToast('This article is already in that category.', true);
+        } else {
+          throw new Error(data.message || 'Save failed');
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = 'Add to Reader';
+        showToast('Error syncing: ' + err.message, true);
+      }
+    }
+
+    async function loadCuratedItems() {
+      if (SCRIPT_URL.includes('YOUR_GOOGLE_APPS_SCRIPT')) {
+        statusBar.textContent = 'Please configure SCRIPT_URL to view forwarded items.';
+        grid.innerHTML = '';
+        return;
+      }
+
+      statusBar.textContent = 'Loading forwarded items from Google Sheet...';
+      grid.innerHTML = '';
+
+      try {
+        const res = await fetch(SCRIPT_URL);
+        const data = await res.json();
+        const items = data.items || [];
+        statusBar.textContent = `${items.length} forwarded item(s) synced in Reader`;
+
+        items.forEach(item => {
+          const card = document.createElement('article');
+          card.className = 'card';
+          card.innerHTML = `
+            <div>
+              <div class="meta">
+                <strong style="color:var(--primary);">${item.category}</strong>
+                <span>${item.source}</span>
+              </div>
+              <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
+              <p style="margin-top:6px;">${item.description}</p>
+            </div>
+            <div class="card-footer" style="justify-content:space-between;">
+              <span style="font-size:0.78rem; color:var(--muted);">${item.pubDate ? item.pubDate.slice(0, 16) : ''}</span>
+              <button class="danger" onclick="deleteItem('${item.id}')">Remove</button>
+            </div>
+          `;
+          grid.appendChild(card);
+        });
+      } catch (err) {
+        statusBar.textContent = 'Failed to fetch forwarded items.';
+      }
+    }
+
+    async function deleteItem(id) {
+      try {
+        const res = await fetch(SCRIPT_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'delete', id })
+        });
+        const data = await res.json();
+        if (data.status === 'ok') {
+          showToast('Removed from Reader');
+          loadCuratedItems();
+        }
+      } catch (err) {
+        showToast('Failed to delete item', true);
+      }
+    }
+
+    // Initial load
+    loadRssFeed();
+  </script>
+</body>
+</html>
