@@ -133,7 +133,7 @@
     function stripHtml(html) {
       const div = document.createElement('div');
       div.innerHTML = html || '';
-      return (div.textContent || div.innerText || '').trim().slice(0, 180);
+      return (div.textContent || div.innerText || '').trim();
     }
 
     function switchView(view) {
@@ -160,7 +160,7 @@
 
         data.items.forEach((item, idx) => {
           const thumb = item.thumbnail || (item.enclosure && item.enclosure.link) || '';
-          const desc = stripHtml(item.description);
+          const desc = stripHtml(item.description || item.content || '');
           const card = document.createElement('article');
           card.className = 'card';
 
@@ -174,7 +174,7 @@
                 <span>${item.pubDate ? item.pubDate.slice(0, 16) : ''}</span>
               </div>
               <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
-              <p style="margin-top:6px;">${desc}...</p>
+              <p style="margin-top:6px;">${desc}</p>
             </div>
             <div class="card-footer">
               <select id="cat_${idx}">${catOptions}</select>
