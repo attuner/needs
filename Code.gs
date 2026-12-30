@@ -1,10 +1,11 @@
 /**
- * Google Sheets backend for RSS Editor <-> Reader sync + cached RSS proxy
+ * Google Sheets backend for RSS Editor <-> Reader sync + resilient cached RSS proxy
  */
 
 const SHEET_NAME = 'NewsItems';
 const HEADERS = ['id', 'title', 'link', 'description', 'pubDate', 'source', 'category', 'thumbnail', 'addedAt'];
 const FEED_CACHE_SECONDS = 900; // 15 minutes
+const MAX_CACHE_BYTES = 90000;  // Safe buffer under Apps Script CacheService 100KB limit
 
 function getSheet() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -37,14 +38,28 @@ function stripTags(html) {
 }
 
 function extractThumbFromHtml(html) {
-  const m = String(html || '').match(/<img[^>]+src=["']([^"']+)["']/i);
+  const m = String(html || '').match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
   return m ? m[1] : '';
 }
 
-function getChildText(parent, names) {
+function sanitizeXml(xml) {
+  return String(xml || '')
+    .replace(/^\uFEFF/, '') // Strip BOM
+    .replace(/&(?!(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;'); // Escape stray '&'
+}
+
+function getChildText(parent, names, nsList) {
   for (let i = 0; i < names.length; i++) {
-    const el = parent.getChild(names[i]);
+    const name = names[i];
+    const el = parent.getChild(name);
     if (el && el.getText) return el.getText().trim();
+
+    if (nsList) {
+      for (let j = 0; j < nsList.length; j++) {
+        const nsEl = parent.getChild(name, nsList[j]);
+        if (nsEl && nsEl.getText) return nsEl.getText().trim();
+      }
+    }
   }
   return '';
 }
@@ -56,31 +71,51 @@ function fetchAndParseRss(url, limit) {
 
   const cached = cache.get(cacheKey);
   if (cached) {
-    const parsed = JSON.parse(cached);
-    parsed.items = (parsed.items || []).slice(0, maxItems);
-    parsed.cached = true;
-    return parsed;
+    try {
+      const parsed = JSON.parse(cached);
+      parsed.items = (parsed.items || []).slice(0, maxItems);
+      parsed.cached = true;
+      return parsed;
+    } catch (e) {
+      // Ignore corrupt cache entry and re-fetch
+    }
   }
 
-  const resp = UrlFetchApp.fetch(url, {
-    muteHttpExceptions: true,
-    followRedirects: true,
-    validateHttpsCertificates: true,
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (compatible; RSSReader/1.0)',
-      'Accept': 'application/rss+xml, application/xml, text/xml, */*'
-    }
-  });
+  let resp;
+  try {
+    resp = UrlFetchApp.fetch(url, {
+      muteHttpExceptions: true,
+      followRedirects: true,
+      validateHttpsCertificates: true,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; RSSReader/1.0)',
+        'Accept': 'application/rss+xml, application/xml, text/xml, */*'
+      }
+    });
+  } catch (fetchErr) {
+    return { status: 'error', source: '', items: [], message: 'Fetch failed: ' + fetchErr.toString() };
+  }
 
   const code = resp.getResponseCode();
   if (code < 200 || code >= 300) {
-    throw new Error('Upstream HTTP ' + code);
+    return { status: 'error', source: '', items: [], message: 'Upstream HTTP ' + code };
   }
 
-  const xml = resp.getContentText();
-  const doc = XmlService.parse(xml);
+  const rawXml = sanitizeXml(resp.getContentText());
+  let doc;
+  try {
+    doc = XmlService.parse(rawXml);
+  } catch (xmlErr) {
+    return { status: 'error', source: '', items: [], message: 'XML parse error: ' + xmlErr.toString() };
+  }
+
   const root = doc.getRootElement();
   const rootName = root.getName();
+
+  const contentNs = XmlService.getNamespace('http://purl.org/rss/1.0/modules/content/');
+  const mediaNs = XmlService.getNamespace('http://search.yahoo.com/mrss/');
+  const dcNs = XmlService.getNamespace('http://purl.org/dc/elements/1.1/');
+  const commonNamespaces = [contentNs, mediaNs, dcNs];
 
   let sourceTitle = '';
   const items = [];
@@ -94,16 +129,16 @@ function fetchAndParseRss(url, limit) {
       const entry = entries[i];
       const title = getChildText(entry, ['title']);
       const link = getChildText(entry, ['link', 'guid']);
-      const rawDesc = getChildText(entry, ['encoded', 'description', 'summary']);
-      const pubDate = getChildText(entry, ['pubDate', 'date']);
+      const rawDesc =
+        getChildText(entry, ['encoded'], [contentNs]) ||
+        getChildText(entry, ['description', 'summary'], commonNamespaces);
+      const pubDate = getChildText(entry, ['pubDate', 'date'], [dcNs]);
 
       let thumb = extractThumbFromHtml(rawDesc);
       const enclosure = entry.getChild('enclosure');
       if (!thumb && enclosure && enclosure.getAttribute('url')) {
         thumb = enclosure.getAttribute('url').getValue();
       }
-
-      const mediaNs = XmlService.getNamespace('http://search.yahoo.com/mrss/');
       if (!thumb) {
         const mediaContent = entry.getChild('content', mediaNs) || entry.getChild('thumbnail', mediaNs);
         if (mediaContent && mediaContent.getAttribute('url')) {
@@ -113,33 +148,34 @@ function fetchAndParseRss(url, limit) {
 
       items.push({
         title: stripTags(title),
-        link: link,
+        link: /^https?:\/\//i.test(link) ? link : '',
         description: stripTags(rawDesc),
         pubDate: pubDate,
-        thumbnail: thumb
+        thumbnail: /^https?:\/\//i.test(thumb) ? thumb : ''
       });
     }
   } else {
     // Atom fallback
     const ns = root.getNamespace();
-    sourceTitle = getChildText(root, ['title']) || (root.getChild('title', ns) ? root.getChild('title', ns).getText() : '');
-    const entries = root.getChildren('entry', ns);
-    if (!entries.length) entries.push.apply(entries, root.getChildren('entry'));
+    const atomNamespaces = ns ? [ns, ...commonNamespaces] : commonNamespaces;
+    sourceTitle = getChildText(root, ['title'], atomNamespaces);
+    const entries = ns ? root.getChildren('entry', ns) : root.getChildren('entry');
 
     for (let i = 0; i < entries.length && items.length < maxItems; i++) {
       const entry = entries[i];
-      const titleEl = entry.getChild('title', ns) || entry.getChild('title');
-      const summaryEl = entry.getChild('summary', ns) || entry.getChild('content', ns) || entry.getChild('summary');
-      const updatedEl = entry.getChild('updated', ns) || entry.getChild('published', ns);
-      const linkEl = entry.getChild('link', ns) || entry.getChild('link');
+      const title = getChildText(entry, ['title'], atomNamespaces);
+      const rawDesc = getChildText(entry, ['content', 'summary'], atomNamespaces);
+      const pubDate = getChildText(entry, ['updated', 'published'], atomNamespaces);
+      const linkEl = (ns && entry.getChild('link', ns)) || entry.getChild('link');
+      const link = linkEl && linkEl.getAttribute('href') ? linkEl.getAttribute('href').getValue() : '';
+      const thumb = extractThumbFromHtml(rawDesc);
 
-      const rawDesc = summaryEl ? summaryEl.getText() : '';
       items.push({
-        title: stripTags(titleEl ? titleEl.getText() : ''),
-        link: linkEl && linkEl.getAttribute('href') ? linkEl.getAttribute('href').getValue() : '',
+        title: stripTags(title),
+        link: /^https?:\/\//i.test(link) ? link : '',
         description: stripTags(rawDesc),
-        pubDate: updatedEl ? updatedEl.getText() : '',
-        thumbnail: extractThumbFromHtml(rawDesc)
+        pubDate: pubDate,
+        thumbnail: /^https?:\/\//i.test(thumb) ? thumb : ''
       });
     }
   }
@@ -152,9 +188,12 @@ function fetchAndParseRss(url, limit) {
   };
 
   try {
-    cache.put(cacheKey, JSON.stringify(payload), FEED_CACHE_SECONDS);
+    const serialized = JSON.stringify(payload);
+    if (serialized.length < MAX_CACHE_BYTES) {
+      cache.put(cacheKey, serialized, FEED_CACHE_SECONDS);
+    }
   } catch (e) {
-    // Ignore if payload exceeds CacheService 100KB entry limit
+    // Skip caching if payload exceeds CacheService limits
   }
 
   return payload;
