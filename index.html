@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>News Reader — Curated Feed</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #0f766e;
+      --border: #e2e8f0;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      padding: clamp(10px, 2.5vw, 20px);
+      line-height: 1.5;
+      -webkit-text-size-adjust: 100%;
+    }
+    header {
+      max-width: 1180px;
+      margin: 0 auto 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 10px;
+      border-bottom: 2px solid var(--border);
+    }
+    header h1 { font-size: clamp(1.2rem, 3vw, 1.6rem); }
+    .header-actions { display: flex; gap: 8px; align-items: center; }
+    button.refresh {
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: none;
+      background: var(--accent);
+      color: #fff;
+      font-size: clamp(0.85rem, 1.8vw, 0.92rem);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .categories {
+      max-width: 1180px;
+      margin: 0 auto 16px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .pill {
+      padding: 6px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      font-size: clamp(0.82rem, 1.8vw, 0.9rem);
+      font-weight: 500;
+    }
+    .pill.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .container { max-width: 1180px; margin: 0 auto; }
+    .category-section { margin-bottom: 26px; }
+    .category-title {
+      font-size: clamp(1.05rem, 2.2vw, 1.25rem);
+      margin-bottom: 12px;
+      padding-left: 10px;
+      border-left: 4px solid var(--accent);
+      color: var(--text);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+      align-items: start;
+    }
+    @media (min-width: 640px) {
+      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (min-width: 1024px) {
+      .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: clamp(12px, 2vw, 16px);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow-wrap: break-word;
+      word-break: break-word;
+    }
+    .card img {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      border-radius: 8px;
+      background: #e2e8f0;
+      display: block;
+    }
+    .meta {
+      font-size: clamp(0.75rem, 1.5vw, 0.82rem);
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .card h3 {
+      font-size: clamp(1rem, 2.1vw, 1.12rem);
+      line-height: 1.4;
+      font-weight: 700;
+      white-space: normal;
+      overflow: visible;
+    }
+    .card h3 a { color: var(--text); text-decoration: none; }
+    .card h3 a:hover { color: var(--accent); }
+    .card p {
+      font-size: clamp(0.92rem, 1.9vw, 1rem);
+      color: #334155;
+      line-height: 1.55;
+      white-space: normal;
+      overflow: visible;
+    }
+    .empty {
+      text-align: center;
+      padding: 40px 16px;
+      color: var(--muted);
+      font-size: clamp(0.92rem, 2vw, 1rem);
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>📖 News Reader</h1>
+    <div class="header-actions">
+      <button class="refresh" onclick="fetchNews()">Refresh</button>
+    </div>
+  </header>
+
+  <nav class="categories" id="categoryBar"></nav>
+  <main class="container" id="readerContent"></main>
+
+  <script>
+    // Replace with the SAME deployed Google Apps Script Web App URL
+    const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxwevkjaANMQ0Ec5ruc6j0bfwt7rxVI7quLeTMkmFsSSLI9FI8DVGiGGQ2Qm2TqN_dQ-w/exec';
+
+    let allItems = [];
+    let selectedCategory = 'All';
+
+    async function fetchNews() {
+      const content = document.getElementById('readerContent');
+      if (SCRIPT_URL.includes('YOUR_GOOGLE_APPS_SCRIPT')) {
+        content.innerHTML = `<div class="empty">Please paste your Google Apps Script Web App URL into <code>SCRIPT_URL</code>.</div>`;
+        return;
+      }
+
+      content.innerHTML = `<div class="empty">Loading curated news...</div>`;
+
+      try {
+        const res = await fetch(SCRIPT_URL);
+        const data = await res.json();
+        allItems = data.items || [];
+        renderCategories();
+        renderNews();
+      } catch (err) {
+        content.innerHTML = `<div class="empty">Failed to load news. Please check your Apps Script deployment URL.</div>`;
+      }
+    }
+
+    function renderCategories() {
+      const bar = document.getElementById('categoryBar');
+      const uniqueCats = [...new Set(allItems.map(i => i.category).filter(Boolean))];
+      const cats = ['All', ...uniqueCats];
+
+      bar.innerHTML = '';
+      cats.forEach(cat => {
+        const btn = document.createElement('button');
+        btn.className = 'pill' + (cat === selectedCategory ? ' active' : '');
+        btn.textContent = cat;
+        btn.onclick = () => {
+          selectedCategory = cat;
+          renderCategories();
+          renderNews();
+        };
+        bar.appendChild(btn);
+      });
+    }
+
+    function renderNews() {
+      const content = document.getElementById('readerContent');
+      const filtered = selectedCategory === 'All'
+        ? allItems
+        : allItems.filter(i => i.category === selectedCategory);
+
+      if (filtered.length === 0) {
+        content.innerHTML = `<div class="empty">No news items forwarded yet.</div>`;
+        return;
+      }
+
+      // Group items by category
+      const grouped = {};
+      filtered.forEach(item => {
+        const cat = item.category || 'General';
+        if (!grouped[cat]) grouped[cat] = [];
+        grouped[cat].push(item);
+      });
+
+      content.innerHTML = '';
+      Object.keys(grouped).forEach(cat => {
+        const section = document.createElement('section');
+        section.className = 'category-section';
+
+        const cardsHtml = grouped[cat].map(item => `
+          <article class="card">
+            ${item.thumbnail ? `<img src="${item.thumbnail}" alt="" onerror="this.style.display='none'">` : ''}
+            <div class="meta">
+              <span>${item.source || 'RSS Feed'}</span>
+              <span>${item.pubDate ? String(item.pubDate).slice(0, 16) : ''}</span>
+            </div>
+            <h3><a href="${item.link}" target="_blank" rel="noopener">${item.title || ''}</a></h3>
+            <p>${item.description || ''}</p>
+          </article>
+        `).join('');
+
+        section.innerHTML = `
+          <h2 class="category-title">${cat} (${grouped[cat].length})</h2>
+          <div class="grid">${cardsHtml}</div>
+        `;
+        content.appendChild(section);
+      });
+    }
+
+    fetchNews();
+  </script>
+</body>
+</html>
