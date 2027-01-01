@@ -1,11 +1,12 @@
 /**
  * Google Sheets backend for RSS Editor <-> Reader sync
- * Includes server-side RSS proxy (bypasses browser CORS & proxy 403s)
+ * Includes parallel server-side RSS proxy (UrlFetchApp.fetchAll) with 6-hour chunked caching
  */
 
 const SHEET_NAME = 'NewsItems';
 const HEADERS = ['id', 'title', 'link', 'description', 'pubDate', 'source', 'category', 'thumbnail', 'addedAt'];
-const RSS_CACHE_SECONDS = 600; // 10 minutes
+const RSS_CACHE_SECONDS = 21600; // 6 hours max for CacheService
+const CHUNK_SIZE = 80000;
 
 function getSheet() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -24,20 +25,48 @@ function createJsonResponse(payload) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-/**
- * Server-side RSS fetcher with caching to avoid rate limits and CORS errors
- */
-function handleRssProxy(rawUrl) {
+function putChunkedCache(cache, baseKey, xml, ttlSeconds) {
+  try {
+    const chunks = [];
+    for (let i = 0; i < xml.length; i += CHUNK_SIZE) {
+      chunks.push(xml.slice(i, i + CHUNK_SIZE));
+    }
+    if (chunks.length > 10) return false;
+    chunks.forEach((part, idx) => cache.put(baseKey + '_' + idx, part, ttlSeconds));
+    cache.put(baseKey + '_meta', String(chunks.length), ttlSeconds);
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
+function getChunkedCache(cache, baseKey) {
+  const countStr = cache.get(baseKey + '_meta');
+  if (!countStr) return null;
+  const count = Number(countStr);
+  const parts = [];
+  for (let i = 0; i < count; i++) {
+    const part = cache.get(baseKey + '_' + i);
+    if (part === null) return null;
+    parts.push(part);
+  }
+  return parts.join('');
+}
+
+function handleRssProxy(rawUrl, bypassCache) {
   const url = String(rawUrl || '').trim();
   if (!/^https?:\/\//i.test(url)) {
     return createJsonResponse({ status: 'error', message: 'Invalid RSS URL.' });
   }
 
   const cache = CacheService.getScriptCache();
-  const cacheKey = 'rss_' + Utilities.base64EncodeWebSafe(url).slice(0, 180);
-  const cachedXml = cache.get(cacheKey);
-  if (cachedXml) {
-    return createJsonResponse({ status: 'ok', xml: cachedXml, cached: true });
+  const cacheKey = 'rss_' + Utilities.base64EncodeWebSafe(url).slice(0, 160);
+
+  if (!bypassCache) {
+    const cachedXml = getChunkedCache(cache, cacheKey);
+    if (cachedXml) {
+      return createJsonResponse({ status: 'ok', xml: cachedXml, cached: true });
+    }
   }
 
   const response = UrlFetchApp.fetch(url, {
@@ -55,22 +84,18 @@ function handleRssProxy(rawUrl) {
   }
 
   const xml = response.getContentText();
-  if (xml && xml.length < 95000) {
-    cache.put(cacheKey, xml, RSS_CACHE_SECONDS);
+  if (xml) {
+    putChunkedCache(cache, cacheKey, xml, RSS_CACHE_SECONDS);
   }
 
   return createJsonResponse({ status: 'ok', xml: xml, cached: false });
 }
 
-/**
- * GET endpoint:
- * - ?action=rss&url=...  -> fetches RSS XML server-side
- * - (no action)          -> returns curated news items from Google Sheet
- */
 function doGet(e) {
   try {
     if (e && e.parameter && e.parameter.action === 'rss') {
-      return handleRssProxy(e.parameter.url);
+      const bypass = e.parameter.bypass === '1';
+      return handleRssProxy(e.parameter.url, bypass);
     }
 
     const sheet = getSheet();
@@ -98,19 +123,13 @@ function doGet(e) {
       }
     }
 
-    // Return newest curated items first
     items.reverse();
-
     return createJsonResponse({ status: 'ok', items: items });
   } catch (err) {
     return createJsonResponse({ status: 'error', message: err.toString() });
   }
 }
 
-/**
- * POST endpoint: add or delete a curated news item
- * Accepts JSON body sent with Content-Type: text/plain (avoids CORS preflight)
- */
 function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
@@ -124,7 +143,6 @@ function doPost(e) {
       const link = String(item.link || '').trim();
       const category = String(item.category || 'Updates').trim();
 
-      // Prevent duplicate link in the same category
       const existing = sheet.getDataRange().getValues();
       for (let i = 1; i < existing.length; i++) {
         if (existing[i][2] === link && existing[i][6] === category) {

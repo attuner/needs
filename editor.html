@@ -32,7 +32,7 @@
     }
 
     header {
-      max-width: 1100px;
+      max-width: 1180px;
       margin: 0 auto 20px;
       background: var(--surface);
       padding: 16px 20px;
@@ -79,6 +79,14 @@
       background: var(--primary-hover);
     }
 
+    button.secondary {
+      background: #e2e8f0;
+      color: var(--text);
+      border: none;
+      cursor: pointer;
+      font-weight: 600;
+    }
+
     button.danger {
       background: var(--danger);
       color: #fff;
@@ -89,7 +97,7 @@
     }
 
     .grid {
-      max-width: 1100px;
+      max-width: 1180px;
       margin: 0 auto;
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
@@ -120,6 +128,7 @@
       color: var(--muted);
       display: flex;
       justify-content: space-between;
+      gap: 8px;
     }
 
     .card h2 {
@@ -157,15 +166,23 @@
     }
 
     .status-bar {
-      max-width: 1100px;
+      max-width: 1180px;
       margin: 0 auto 14px;
       font-size: 0.88rem;
       color: var(--muted);
     }
 
     .tabs {
-      max-width: 1100px;
+      max-width: 1180px;
       margin: 0 auto 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .tab-group {
       display: flex;
       gap: 8px;
     }
@@ -183,6 +200,12 @@
       background: var(--text);
       color: #fff;
       border-color: var(--text);
+    }
+
+    .load-more-wrap {
+      max-width: 1180px;
+      margin: 20px auto 40px;
+      text-align: center;
     }
 
     .toast {
@@ -206,28 +229,35 @@
     <h1>📰 News Editor</h1>
     <div class="controls">
       <select id="feedSelect"></select>
-      <button class="primary" onclick="loadRssFeed()">Load Feed</button>
+      <button class="primary" onclick="loadRssFeed(false)">Load</button>
+      <button class="secondary" onclick="loadRssFeed(true)">Refresh All</button>
       <a href="index.html" style="font-size:0.88rem; color:var(--primary); text-decoration:none; font-weight:600;">Open
         Reader →</a>
     </div>
   </header>
 
   <div class="tabs">
-    <button class="tab-btn active" id="tabRss" onclick="switchView('rss')">RSS Feeds</button>
-    <button class="tab-btn" id="tabCurated" onclick="switchView('curated')">Forwarded Items</button>
+    <div class="tab-group">
+      <button class="tab-btn active" id="tabRss" onclick="switchView('rss')">RSS Feeds</button>
+      <button class="tab-btn" id="tabCurated" onclick="switchView('curated')">Forwarded Items</button>
+    </div>
+    <input type="search" id="searchInput" placeholder="Filter articles..." oninput="renderVisibleRss()" />
   </div>
 
-  <div class="status-bar" id="statusBar">Select an RSS feed to load articles.</div>
+  <div class="status-bar" id="statusBar">Loading all feeds chronologically...</div>
   <main class="grid" id="articlesGrid"></main>
+  <div class="load-more-wrap" id="loadMoreWrap" style="display:none;">
+    <button class="primary" id="loadMoreBtn" onclick="showMoreArticles()">Load More Articles</button>
+  </div>
   <div class="toast" id="toast"></div>
 
   <script>
     const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxwevkjaANMQ0Ec5ruc6j0bfwt7rxVI7quLeTMkmFsSSLI9FI8DVGiGGQ2Qm2TqN_dQ-w/exec';
 
-    const CATEGORIES = [
-      'Updates',
-      'Knowing'
-    ];
+    const CATEGORIES = ['Updates', 'Knowing'];
+    const ARCHIVE_KEY = 'rss_editor_archive_v1';
+    const MAX_ARCHIVE_ITEMS = 1500;
+    const RENDER_BATCH_SIZE = 100;
 
     const RSS_FEEDS = [
       { name: 'The Hindu — Top News', url: 'https://www.thehindu.com/news/feeder/default.rss' },
@@ -247,6 +277,18 @@
     const feedSelect = document.getElementById('feedSelect');
     const grid = document.getElementById('articlesGrid');
     const statusBar = document.getElementById('statusBar');
+    const loadMoreWrap = document.getElementById('loadMoreWrap');
+    const loadMoreBtn = document.getElementById('loadMoreBtn');
+
+    let currentView = 'rss';
+    let currentArticles = [];
+    let renderedCount = 0;
+
+    // Default option: All sources combined chronologically
+    const allOpt = document.createElement('option');
+    allOpt.value = 'ALL';
+    allOpt.textContent = '🌐 All Sources (Chronological)';
+    feedSelect.appendChild(allOpt);
 
     RSS_FEEDS.forEach((f, i) => {
       const opt = document.createElement('option');
@@ -269,10 +311,64 @@
       return (div.textContent || div.innerText || '').trim();
     }
 
+    function parseTimestamp(dateStr) {
+      if (!dateStr) return 0;
+      const ms = Date.parse(dateStr);
+      return Number.isNaN(ms) ? 0 : ms;
+    }
+
+    function formatDisplayDate(dateStr, ts) {
+      if (ts > 0) {
+        return new Date(ts).toLocaleString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit'
+        });
+      }
+      return dateStr ? String(dateStr).slice(0, 16) : '';
+    }
+
+    function loadArchive() {
+      try {
+        const raw = localStorage.getItem(ARCHIVE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function saveArchive(items) {
+      try {
+        localStorage.setItem(ARCHIVE_KEY, JSON.stringify(items.slice(0, MAX_ARCHIVE_ITEMS)));
+      } catch (_) {
+        // Trim aggressively if localStorage quota is hit
+        try {
+          localStorage.setItem(ARCHIVE_KEY, JSON.stringify(items.slice(0, 600)));
+        } catch (__) {}
+      }
+    }
+
+    function mergeAndSort(existingItems, newItems) {
+      const map = new Map();
+      existingItems.forEach(it => {
+        if (it && it.link) map.set(it.link, it);
+      });
+      newItems.forEach(it => {
+        if (it && it.link) map.set(it.link, it);
+      });
+      const merged = Array.from(map.values());
+      merged.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      return merged.slice(0, MAX_ARCHIVE_ITEMS);
+    }
+
     function switchView(view) {
+      currentView = view;
       document.getElementById('tabRss').classList.toggle('active', view === 'rss');
       document.getElementById('tabCurated').classList.toggle('active', view === 'curated');
-      if (view === 'rss') loadRssFeed();
+      loadMoreWrap.style.display = 'none';
+      if (view === 'rss') loadRssFeed(false);
       else loadCuratedItems();
     }
 
@@ -301,121 +397,195 @@
           '';
         const descRaw =
           node.querySelector('description, summary, encoded')?.textContent || '';
+        const pubDate =
+          node.querySelector('pubDate, published, updated')?.textContent?.trim() || '';
+        const timestamp = parseTimestamp(pubDate);
 
         return {
           title: node.querySelector('title')?.textContent?.trim() || 'Untitled',
           link,
-          description: descRaw,
-          pubDate:
-            node.querySelector('pubDate, published, updated')?.textContent?.trim() ||
-            '',
+          description: stripHtml(descRaw),
+          pubDate,
+          timestamp,
+          source: channelTitle,
           thumbnail: mediaThumb
         };
       });
 
-      return { sourceName: channelTitle, items };
+      return items;
     }
 
-    const clientRssCache = new Map();
-
-    async function fetchWithFallback(url, feedName) {
-      const cached = clientRssCache.get(url);
-      if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
-        return cached.data;
-      }
-
-      const errors = [];
-
-      // 1) Primary: Google Apps Script server-side RSS proxy (bypasses CORS & rate limits)
+    async function fetchSingleFeed(feed, bypassCache) {
+      // 1) Primary: Google Apps Script proxy
       try {
-        const proxyUrl = `${SCRIPT_URL}?action=rss&url=${encodeURIComponent(url)}`;
+        const proxyUrl = `${SCRIPT_URL}?action=rss&url=${encodeURIComponent(feed.url)}${bypassCache ? '&bypass=1' : ''}`;
         const res = await fetch(proxyUrl);
         const text = await res.text();
         const data = JSON.parse(text);
         if (res.ok && data.status === 'ok' && data.xml) {
-          const parsed = parseXmlFeed(data.xml, feedName);
-          if (parsed.items.length) {
-            clientRssCache.set(url, { ts: Date.now(), data: parsed });
-            return parsed;
-          }
-          errors.push('apps-script: 0 items');
-        } else {
-          errors.push(`apps-script: ${data.message || res.status}`);
+          const parsed = parseXmlFeed(data.xml, feed.name);
+          if (parsed.length) return parsed;
         }
-      } catch (e) {
-        errors.push(`apps-script: ${e.message}`);
-      }
+      } catch (_) {}
 
-      // 2) Secondary: rss2json (only if Apps Script proxy fails)
-      try {
-        const res = await fetch(
-          `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`
-        );
-        const text = await res.text();
-        const data = JSON.parse(text);
-        if (res.ok && data.status === 'ok' && Array.isArray(data.items) && data.items.length) {
-          const result = { sourceName: data.feed?.title || feedName, items: data.items };
-          clientRssCache.set(url, { ts: Date.now(), data: result });
-          return result;
-        }
-        errors.push(`rss2json: ${data.message || res.status}`);
-      } catch (e) {
-        errors.push(`rss2json: ${e.message}`);
+      // 2) Fallback: rss2json
+      const res = await fetch(
+        `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed.url)}`
+      );
+      const text = await res.text();
+      const data = JSON.parse(text);
+      if (res.ok && data.status === 'ok' && Array.isArray(data.items) && data.items.length) {
+        const sourceName = data.feed?.title || feed.name;
+        return data.items.map(it => {
+          const pubDate = it.pubDate || '';
+          return {
+            title: it.title || 'Untitled',
+            link: it.link || '',
+            description: stripHtml(it.description || it.content || ''),
+            pubDate,
+            timestamp: parseTimestamp(pubDate),
+            source: sourceName,
+            thumbnail: it.thumbnail || (it.enclosure && it.enclosure.link) || ''
+          };
+        });
       }
-
-      throw new Error(errors.join(' | '));
+      throw new Error('Failed to load ' + feed.name);
     }
 
-    async function loadRssFeed() {
-      const feed = RSS_FEEDS[feedSelect.value];
-      statusBar.textContent = `Loading ${feed.name}...`;
-      grid.innerHTML = '';
+    async function loadRssFeed(forceRefresh) {
+      currentView = 'rss';
+      document.getElementById('tabRss').classList.add('active');
+      document.getElementById('tabCurated').classList.remove('active');
 
-      try {
-        const { sourceName, items } = await fetchWithFallback(feed.url, feed.name);
-        statusBar.textContent = `Showing ${items.length} articles from ${sourceName}`;
+      const selection = feedSelect.value;
+      const isAll = selection === 'ALL';
 
-        items.forEach((item, idx) => {
-          const thumb = item.thumbnail || (item.enclosure && item.enclosure.link) || '';
-          const desc = stripHtml(item.description || item.content || '');
-          const card = document.createElement('article');
-          card.className = 'card';
+      if (isAll) {
+        // Show archived items immediately for fast UX
+        const cachedArchive = loadArchive();
+        if (cachedArchive.length && !forceRefresh) {
+          currentArticles = cachedArchive;
+          renderVisibleRss();
+          statusBar.textContent = `Loaded ${cachedArchive.length} archived articles. Fetching latest updates from ${RSS_FEEDS.length} feeds...`;
+        } else {
+          statusBar.textContent = `Fetching all ${RSS_FEEDS.length} feeds in parallel...`;
+          grid.innerHTML = '';
+        }
 
-          const catOptions = CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
+        const results = await Promise.allSettled(
+          RSS_FEEDS.map(f => fetchSingleFeed(f, forceRefresh))
+        );
 
-          card.innerHTML = `
-            <div>
-              ${thumb ? `<img src="${thumb}" alt="" onerror="this.style.display='none'">` : ''}
-              <div class="meta" style="margin-top:8px;">
-                <span>${sourceName}</span>
-                <span>${item.pubDate ? String(item.pubDate).slice(0, 16) : ''}</span>
-              </div>
-              <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
-              <p style="margin-top:6px;">${desc}</p>
-            </div>
-            <div class="card-footer">
-              <select id="cat_${idx}">${catOptions}</select>
-              <button class="primary" id="btn_${idx}">Add to Reader</button>
-            </div>
-          `;
+        const freshItems = [];
+        let okCount = 0;
+        let failCount = 0;
 
-          grid.appendChild(card);
-
-          document.getElementById(`btn_${idx}`).addEventListener('click', () => {
-            const category = document.getElementById(`cat_${idx}`).value;
-            sendToReader({
-              title: item.title,
-              link: item.link,
-              description: desc,
-              pubDate: item.pubDate || '',
-              source: sourceName,
-              category: category,
-              thumbnail: thumb
-            }, document.getElementById(`btn_${idx}`));
-          });
+        results.forEach(r => {
+          if (r.status === 'fulfilled') {
+            okCount++;
+            freshItems.push(...r.value);
+          } else {
+            failCount++;
+          }
         });
-      } catch (err) {
-        statusBar.textContent = `Failed to load ${feed.name}: ${err.message}`;
+
+        const merged = mergeAndSort(cachedArchive, freshItems);
+        saveArchive(merged);
+        currentArticles = merged;
+        renderVisibleRss();
+
+        statusBar.textContent = `Showing ${merged.length} chronological articles (${okCount}/${RSS_FEEDS.length} feeds updated${failCount ? `, ${failCount} failed` : ''})`;
+      } else {
+        const feed = RSS_FEEDS[Number(selection)];
+        statusBar.textContent = `Loading ${feed.name}...`;
+        grid.innerHTML = '';
+        loadMoreWrap.style.display = 'none';
+
+        try {
+          const items = await fetchSingleFeed(feed, forceRefresh);
+          items.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+          currentArticles = items;
+
+          // Also merge into cumulative archive
+          saveArchive(mergeAndSort(loadArchive(), items));
+          renderVisibleRss();
+          statusBar.textContent = `Showing ${items.length} chronological articles from ${feed.name}`;
+        } catch (err) {
+          statusBar.textContent = `Failed to load ${feed.name}: ${err.message}`;
+        }
+      }
+    }
+
+    function getFilteredArticles() {
+      const q = document.getElementById('searchInput').value.trim().toLowerCase();
+      if (!q) return currentArticles;
+      return currentArticles.filter(it =>
+        (it.title || '').toLowerCase().includes(q) ||
+        (it.description || '').toLowerCase().includes(q) ||
+        (it.source || '').toLowerCase().includes(q)
+      );
+    }
+
+    function renderVisibleRss() {
+      if (currentView !== 'rss') return;
+      grid.innerHTML = '';
+      renderedCount = 0;
+      showMoreArticles();
+    }
+
+    function showMoreArticles() {
+      const filtered = getFilteredArticles();
+      const slice = filtered.slice(renderedCount, renderedCount + RENDER_BATCH_SIZE);
+      const frag = document.createDocumentFragment();
+      const catOptions = CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
+
+      slice.forEach((item, offset) => {
+        const idx = renderedCount + offset;
+        const card = document.createElement('article');
+        card.className = 'card';
+
+        card.innerHTML = `
+          <div>
+            ${item.thumbnail ? `<img src="${item.thumbnail}" loading="lazy" alt="" onerror="this.style.display='none'">` : ''}
+            <div class="meta" style="margin-top:8px;">
+              <span>${item.source}</span>
+              <span>${formatDisplayDate(item.pubDate, item.timestamp)}</span>
+            </div>
+            <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
+            <p style="margin-top:6px;">${item.description}</p>
+          </div>
+          <div class="card-footer">
+            <select id="cat_${idx}">${catOptions}</select>
+            <button class="primary" id="btn_${idx}">Add to Reader</button>
+          </div>
+        `;
+
+        frag.appendChild(card);
+
+        const btn = card.querySelector(`#btn_${idx}`);
+        const sel = card.querySelector(`#cat_${idx}`);
+        btn.addEventListener('click', () => {
+          sendToReader({
+            title: item.title,
+            link: item.link,
+            description: item.description,
+            pubDate: item.pubDate || '',
+            source: item.source,
+            category: sel.value,
+            thumbnail: item.thumbnail
+          }, btn);
+        });
+      });
+
+      grid.appendChild(frag);
+      renderedCount += slice.length;
+
+      const remaining = filtered.length - renderedCount;
+      if (remaining > 0) {
+        loadMoreWrap.style.display = 'block';
+        loadMoreBtn.textContent = `Load More Articles (${remaining} remaining)`;
+      } else {
+        loadMoreWrap.style.display = 'none';
       }
     }
 
@@ -499,8 +669,8 @@
       }
     }
 
-    // Initial load
-    loadRssFeed();
+    // Initial load: all sources chronologically
+    loadRssFeed(false);
   </script>
 </body>
 
