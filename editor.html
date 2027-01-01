@@ -140,6 +140,7 @@
       font-size: 0.88rem;
       color: #475569;
       line-height: 1.45;
+      text-align: justify;
     }
 
     .card-footer {
@@ -196,10 +197,6 @@
       display: none;
       z-index: 100;
     }
-
-    p {
-      text-align: justify;
-    }
   </style>
 </head>
 
@@ -225,7 +222,6 @@
   <div class="toast" id="toast"></div>
 
   <script>
-    // Replace with your deployed Google Apps Script Web App URL
     const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxwevkjaANMQ0Ec5ruc6j0bfwt7rxVI7quLeTMkmFsSSLI9FI8DVGiGGQ2Qm2TqN_dQ-w/exec';
 
     const CATEGORIES = [
@@ -281,7 +277,12 @@
     }
 
     function parseXmlFeed(xmlText, fallbackName) {
-      const doc = new DOMParser().parseFromString(xmlText, 'text/xml');
+      const cleaned = String(xmlText || '')
+        .replace(/^\uFEFF/, '')
+        .replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;')
+        .trim();
+
+      const doc = new DOMParser().parseFromString(cleaned, 'text/xml');
       if (doc.querySelector('parsererror')) {
         throw new Error('XML parse error');
       }
@@ -325,29 +326,27 @@
 
       const errors = [];
 
-      // 1) Primary: Google Apps Script server-side RSS fetch (avoids CORS & proxy 403s)
-      if (SCRIPT_URL && !SCRIPT_URL.includes('YOUR_GOOGLE_APPS_SCRIPT')) {
-        try {
-          const proxyUrl = `${SCRIPT_URL}?action=rss&url=${encodeURIComponent(url)}`;
-          const res = await fetch(proxyUrl);
-          const data = await res.json();
-          if (res.ok && data.status === 'ok' && data.xml) {
-            const rawXml = String(data.xml).replace(/^\uFEFF/, '').trim();
-            const parsed = parseXmlFeed(rawXml, feedName);
-            if (parsed.items.length) {
-              clientRssCache.set(url, { ts: Date.now(), data: parsed });
-              return parsed;
-            }
-            errors.push('apps-script: 0 items');
-          } else {
-            errors.push(`apps-script: ${data.message || res.status}`);
+      // 1) Primary: Google Apps Script server-side RSS proxy (bypasses CORS & rate limits)
+      try {
+        const proxyUrl = `${SCRIPT_URL}?action=rss&url=${encodeURIComponent(url)}`;
+        const res = await fetch(proxyUrl);
+        const text = await res.text();
+        const data = JSON.parse(text);
+        if (res.ok && data.status === 'ok' && data.xml) {
+          const parsed = parseXmlFeed(data.xml, feedName);
+          if (parsed.items.length) {
+            clientRssCache.set(url, { ts: Date.now(), data: parsed });
+            return parsed;
           }
-        } catch (e) {
-          errors.push(`apps-script: ${e.message}`);
+          errors.push('apps-script: 0 items');
+        } else {
+          errors.push(`apps-script: ${data.message || res.status}`);
         }
+      } catch (e) {
+        errors.push(`apps-script: ${e.message}`);
       }
 
-      // 2) Secondary: rss2json (only if Apps Script proxy failed)
+      // 2) Secondary: rss2json (only if Apps Script proxy fails)
       try {
         const res = await fetch(
           `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`
@@ -366,7 +365,6 @@
 
       throw new Error(errors.join(' | '));
     }
-
 
     async function loadRssFeed() {
       const feed = RSS_FEEDS[feedSelect.value];
@@ -422,11 +420,6 @@
     }
 
     async function sendToReader(item, btn) {
-      if (SCRIPT_URL.includes('YOUR_GOOGLE_APPS_SCRIPT')) {
-        showToast('Please paste your Apps Script URL into SCRIPT_URL first.', true);
-        return;
-      }
-
       btn.disabled = true;
       btn.textContent = 'Saving...';
 
@@ -456,12 +449,6 @@
     }
 
     async function loadCuratedItems() {
-      if (SCRIPT_URL.includes('YOUR_GOOGLE_APPS_SCRIPT')) {
-        statusBar.textContent = 'Please configure SCRIPT_URL to view forwarded items.';
-        grid.innerHTML = '';
-        return;
-      }
-
       statusBar.textContent = 'Loading forwarded items from Google Sheet...';
       grid.innerHTML = '';
 
@@ -484,7 +471,7 @@
               <p style="margin-top:6px;">${item.description}</p>
             </div>
             <div class="card-footer" style="justify-content:space-between;">
-              <span style="font-size:0.78rem; color:var(--muted);">${item.pubDate ? item.pubDate.slice(0, 16) : ''}</span>
+              <span style="font-size:0.78rem; color:var(--muted);">${item.pubDate ? String(item.pubDate).slice(0, 16) : ''}</span>
               <button class="danger" onclick="deleteItem('${item.id}')">Remove</button>
             </div>
           `;

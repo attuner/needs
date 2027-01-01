@@ -124,6 +124,7 @@
       line-height: 1.55;
       white-space: normal;
       overflow: visible;
+      text-align: justify;
     }
     .empty {
       text-align: center;
@@ -146,7 +147,6 @@
   <main class="container" id="readerContent"></main>
 
   <script>
-    // Replace with the SAME deployed Google Apps Script Web App URL
     const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxwevkjaANMQ0Ec5ruc6j0bfwt7rxVI7quLeTMkmFsSSLI9FI8DVGiGGQ2Qm2TqN_dQ-w/exec';
 
     let allItems = [];
@@ -154,11 +154,6 @@
 
     async function fetchNews() {
       const content = document.getElementById('readerContent');
-      if (SCRIPT_URL.includes('YOUR_GOOGLE_APPS_SCRIPT')) {
-        content.innerHTML = `<div class="empty">Please paste your Google Apps Script Web App URL into <code>SCRIPT_URL</code>.</div>`;
-        return;
-      }
-
       content.innerHTML = `<div class="empty">Loading curated news...</div>`;
 
       try {
@@ -202,7 +197,6 @@
         return;
       }
 
-      // Group items by category
       const grouped = {};
       filtered.forEach(item => {
         const cat = item.category || 'General';
