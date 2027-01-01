@@ -146,64 +146,117 @@
       else loadCuratedItems();
     }
 
-    async function loadRssFeed() {
-      const feed = RSS_FEEDS[feedSelect.value];
-      statusBar.textContent = `Loading ${feed.name}...`;
-      grid.innerHTML = '';
+    function parseXmlFeed(xmlText, fallbackName) {
+  const doc = new DOMParser().parseFromString(xmlText, 'text/xml');
+  if (doc.querySelector('parsererror')) {
+    throw new Error('XML parse error');
+  }
 
-      try {
-        const apiUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed.url)}`;
-        const res = await fetch(apiUrl);
-        const data = await res.json();
+  const channelTitle =
+    doc.querySelector('channel > title')?.textContent?.trim() || fallbackName;
 
-        if (data.status !== 'ok') throw new Error('Feed parse failed');
+  const nodes = [...doc.querySelectorAll('item, entry')];
+  const items = nodes.map(node => {
+    const linkEl = node.querySelector('link');
+    const link =
+      linkEl?.getAttribute('href') || linkEl?.textContent?.trim() || '';
+    const mediaThumb =
+      node.querySelector('thumbnail, content')?.getAttribute('url') ||
+      node.querySelector('enclosure')?.getAttribute('url') ||
+      '';
+    const descRaw =
+      node.querySelector('description, summary, encoded')?.textContent || '';
 
-        const sourceName = data.feed.title || feed.name;
-        statusBar.textContent = `Showing ${data.items.length} articles from ${sourceName}`;
+    return {
+      title: node.querySelector('title')?.textContent?.trim() || 'Untitled',
+      link,
+      description: descRaw,
+      pubDate:
+        node.querySelector('pubDate, published, updated')?.textContent?.trim() ||
+        '',
+      thumbnail: mediaThumb
+    };
+  });
 
-        data.items.forEach((item, idx) => {
-          const thumb = item.thumbnail || (item.enclosure && item.enclosure.link) || '';
-          const desc = stripHtml(item.description || item.content || '');
-          const card = document.createElement('article');
-          card.className = 'card';
+  return { sourceName: channelTitle, items };
+}
 
-          const catOptions = CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
+async function loadRssFeed() {
+  const feed = RSS_FEEDS[feedSelect.value];
+  statusBar.textContent = `Loading ${feed.name}...`;
+  grid.innerHTML = '';
 
-          card.innerHTML = `
-            <div>
-              ${thumb ? `<img src="${thumb}" alt="" onerror="this.style.display='none'">` : ''}
-              <div class="meta" style="margin-top:8px;">
-                <span>${sourceName}</span>
-                <span>${item.pubDate ? item.pubDate.slice(0, 16) : ''}</span>
-              </div>
-              <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
-              <p style="margin-top:6px;">${desc}</p>
-            </div>
-            <div class="card-footer">
-              <select id="cat_${idx}">${catOptions}</select>
-              <button class="primary" id="btn_${idx}">Add to Reader</button>
-            </div>
-          `;
+  try {
+    let sourceName = feed.name;
+    let items = [];
 
-          grid.appendChild(card);
+    // 1) Primary: rss2json
+    const apiUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed.url)}`;
+    const res = await fetch(apiUrl);
+    const data = await res.json();
 
-          document.getElementById(`btn_${idx}`).addEventListener('click', () => {
-            const category = document.getElementById(`cat_${idx}`).value;
-            sendToReader({
-              title: item.title,
-              link: item.link,
-              description: desc,
-              pubDate: item.pubDate || '',
-              source: sourceName,
-              category: category,
-              thumbnail: thumb
-            }, document.getElementById(`btn_${idx}`));
-          });
-        });
-      } catch (err) {
-        statusBar.textContent = 'Could not load feed. Try another source or check network.';
+    if (res.ok && data.status === 'ok' && Array.isArray(data.items)) {
+      sourceName = data.feed?.title || feed.name;
+      items = data.items;
+    } else {
+      // 2) Fallback: CORS proxy + XML parser
+      const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(feed.url)}`;
+      const proxyRes = await fetch(proxyUrl);
+      if (!proxyRes.ok) {
+        throw new Error(`rss2json: ${data.message || res.status} | proxy: ${proxyRes.status}`);
       }
+      const xmlText = await proxyRes.text();
+      const parsed = parseXmlFeed(xmlText, feed.name);
+      sourceName = parsed.sourceName;
+      items = parsed.items;
     }
+
+    statusBar.textContent = `Showing ${items.length} articles from ${sourceName}`;
+
+    items.forEach((item, idx) => {
+      const thumb = item.thumbnail || (item.enclosure && item.enclosure.link) || '';
+      const desc = stripHtml(item.description || item.content || '');
+      const card = document.createElement('article');
+      card.className = 'card';
+
+      const catOptions = CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
+
+      card.innerHTML = `
+        <div>
+          ${thumb ? `<img src="${thumb}" alt="" onerror="this.style.display='none'">` : ''}
+          <div class="meta" style="margin-top:8px;">
+            <span>${sourceName}</span>
+            <span>${item.pubDate ? String(item.pubDate).slice(0, 16) : ''}</span>
+          </div>
+          <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
+          <p style="margin-top:6px;">${desc}</p>
+        </div>
+        <div class="card-footer">
+          <select id="cat_${idx}">${catOptions}</select>
+          <button class="primary" id="btn_${idx}">Add to Reader</button>
+        </div>
+      `;
+
+      grid.appendChild(card);
+
+      document.getElementById(`btn_${idx}`).addEventListener('click', () => {
+        const category = document.getElementById(`cat_${idx}`).value;
+        sendToReader({
+          title: item.title,
+          link: item.link,
+          description: desc,
+          pubDate: item.pubDate || '',
+          source: sourceName,
+          category: category,
+          thumbnail: thumb
+        }, document.getElementById(`btn_${idx}`));
+      });
+    });
+  } catch (err) {
+    statusBar.textContent = `Failed to load ${feed.name}: ${err.message}`;
+  }
+}
+
 
     async function sendToReader(item, btn) {
       if (SCRIPT_URL.includes('YOUR_GOOGLE_APPS_SCRIPT')) {
