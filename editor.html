@@ -129,6 +129,8 @@
       grid-template-rows: auto minmax(0, 1fr) auto;
       gap: 10px;
       overflow: hidden;
+      content-visibility: auto;
+      contain-intrinsic-size: var(--card-height);
     }
 
     .card-continuation {
@@ -315,7 +317,7 @@
       <button class="tab-btn active" id="tabRss" onclick="switchView('rss')">RSS Feeds</button>
       <button class="tab-btn" id="tabCurated" onclick="switchView('curated')">Forwarded Items</button>
     </div>
-    <input type="search" id="searchInput" placeholder="Filter articles..." oninput="renderVisibleRss()" />
+    <input type="search" id="searchInput" placeholder="Filter articles..." oninput="scheduleRenderRss(true)" />
   </div>
 
   <div class="status-bar" id="statusBar">Loading all feeds chronologically...</div>
@@ -332,7 +334,9 @@
     const ARCHIVE_KEY = 'rss_editor_archive_v1';
     const MAX_ARCHIVE_ITEMS = 1500;
     const LATEST_LIMIT = 100;
-    const RENDER_BATCH_SIZE = 100;
+    const RENDER_BATCH_SIZE = 24;
+    const MAX_CONTINUATION_PARTS = 3;
+    const MAX_SPILL_STEPS = 40;
 
     const ALLOWED_TAGS = new Set([
       'P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'SPAN',
@@ -363,6 +367,8 @@
     let currentArticles = [];
     let renderedCount = 0;
     let currentCuratedItems = [];
+    let renderTimer = null;
+    let loadGeneration = 0;
 
     const allOpt = document.createElement('option');
     allOpt.value = 'ALL';
@@ -385,8 +391,11 @@
     }
 
     function sanitizeHtml(html) {
+      if (!html) return '';
+      if (!/[<>]/.test(html)) return html.trim();
+
       const template = document.createElement('template');
-      template.innerHTML = html || '';
+      template.innerHTML = html;
 
       const walk = (node) => {
         const children = [...node.childNodes];
@@ -406,7 +415,6 @@
               continue;
             }
 
-            // Strip unsafe attributes while keeping safe links and inline styling
             for (const attr of [...child.attributes]) {
               const name = attr.name.toLowerCase();
               const val = attr.value.trim();
@@ -479,86 +487,31 @@
       return cont;
     }
 
-    // Moves overflowing DOM nodes (preserving HTML tags/styles) into continuation cards
     function extractOverflowFragment(container, body) {
       const overflowFrag = document.createDocumentFragment();
+      let steps = 0;
 
-      function spillNode(node) {
-        if (node.nodeType === Node.TEXT_NODE) {
-          const text = node.textContent || '';
-          const words = text.split(/(\s+)/);
+      while (container.lastChild && container.scrollHeight > body.clientHeight + 1 && steps < MAX_SPILL_STEPS) {
+        steps++;
+        const last = container.lastChild;
+
+        if (last.nodeType === Node.TEXT_NODE) {
+          const words = (last.textContent || '').split(/(\s+)/);
           if (words.length <= 1) {
-            overflowFrag.prepend(node);
-            return;
+            overflowFrag.prepend(last);
+            continue;
           }
-
           const spillWords = [];
           while (words.length > 1 && container.scrollHeight > body.clientHeight + 1) {
             spillWords.unshift(words.pop());
-            node.textContent = words.join('');
+            last.textContent = words.join('');
           }
-
-          if (spillWords.length) {
-            const remText = spillWords.join('').replace(/^\s+/, '');
-            if (remText) overflowFrag.prepend(document.createTextNode(remText));
-          } else {
-            overflowFrag.prepend(node);
-          }
-          return;
+          const remText = spillWords.join('').replace(/^\s+/, '');
+          if (remText) overflowFrag.prepend(document.createTextNode(remText));
+          else break;
+        } else {
+          overflowFrag.prepend(last);
         }
-
-        if (node.nodeType === Node.ELEMENT_NODE) {
-          const clone = node.cloneNode(false);
-          const childSpill = document.createDocumentFragment();
-
-          while (node.lastChild && container.scrollHeight > body.clientHeight + 1) {
-            const last = node.lastChild;
-            node.removeChild(last);
-            const temp = document.createElement('div');
-            temp.appendChild(last);
-            container.appendChild(temp);
-
-            if (container.scrollHeight > body.clientHeight + 1) {
-              temp.remove();
-              // Partial split of last element
-              const partialClone = last.cloneNode(false);
-              const partialHolder = document.createElement('div');
-              partialHolder.className = container.className;
-              partialHolder.style.cssText = container.style.cssText;
-              // Move back into node and split recursively via helper
-              const host = document.createElement('div');
-              host.className = 'article-text';
-              host.appendChild(last);
-              body.appendChild(host);
-
-              const subSpill = extractOverflowFragment(host, body);
-              host.remove();
-
-              if (last.textContent && last.textContent.trim()) {
-                node.appendChild(last);
-              }
-              if (subSpill.childNodes.length) {
-                const restClone = last.cloneNode(false);
-                restClone.appendChild(subSpill);
-                childSpill.prepend(restClone);
-              }
-              break;
-            } else {
-              temp.remove();
-              childSpill.prepend(last);
-            }
-          }
-
-          if (childSpill.childNodes.length) {
-            clone.appendChild(childSpill);
-            overflowFrag.prepend(clone);
-          }
-        }
-      }
-
-      while (container.lastChild && container.scrollHeight > body.clientHeight + 1) {
-        const last = container.lastChild;
-        spillNode(last);
       }
 
       return overflowFrag;
@@ -567,9 +520,8 @@
     function paginateCard(card, item) {
       let currentCard = card;
       let parts = 1;
-      const maxParts = 8;
 
-      while (parts < maxParts) {
+      while (parts < MAX_CONTINUATION_PARTS) {
         const body = currentCard.querySelector('.card-body');
         const target = currentCard.querySelector('.article-text');
         if (!body || !target) break;
@@ -587,13 +539,24 @@
       }
     }
 
-    let resizeTimer;
+    function getBreakpointBucket() {
+      const w = window.innerWidth;
+      if (w >= 1024) return 3;
+      if (w >= 768) return 2;
+      return 1;
+    }
+
+    let lastBreakpoint = getBreakpointBucket();
+    let resizeTimer = null;
     window.addEventListener('resize', () => {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
+        const nextBucket = getBreakpointBucket();
+        if (nextBucket === lastBreakpoint) return;
+        lastBreakpoint = nextBucket;
         if (currentView === 'rss') renderVisibleRss();
-        else renderCuratedItems(currentCuratedItems);
-      }, 180);
+        else if (currentCuratedItems.length) renderCuratedItems(currentCuratedItems);
+      }, 220);
     });
 
     function loadArchive() {
@@ -607,13 +570,17 @@
     }
 
     function saveArchive(items) {
-      try {
-        localStorage.setItem(ARCHIVE_KEY, JSON.stringify(items.slice(0, MAX_ARCHIVE_ITEMS)));
-      } catch (_) {
+      const run = () => {
         try {
-          localStorage.setItem(ARCHIVE_KEY, JSON.stringify(items.slice(0, 600)));
-        } catch (__) {}
-      }
+          localStorage.setItem(ARCHIVE_KEY, JSON.stringify(items.slice(0, MAX_ARCHIVE_ITEMS)));
+        } catch (_) {
+          try {
+            localStorage.setItem(ARCHIVE_KEY, JSON.stringify(items.slice(0, 600)));
+          } catch (__) {}
+        }
+      };
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 1500 });
+      else setTimeout(run, 0);
     }
 
     function mergeAndSort(existingItems, newItems) {
@@ -629,8 +596,20 @@
       return merged.slice(0, MAX_ARCHIVE_ITEMS);
     }
 
+    function scheduleRenderRss(immediate = false) {
+      if (currentView !== 'rss') return;
+      clearTimeout(renderTimer);
+      if (immediate) {
+        renderVisibleRss();
+      } else {
+        renderTimer = setTimeout(renderVisibleRss, 250);
+      }
+    }
+
     function switchView(view) {
       currentView = view;
+      loadGeneration++;
+      clearTimeout(renderTimer);
       document.getElementById('tabRss').classList.toggle('active', view === 'rss');
       document.getElementById('tabCurated').classList.toggle('active', view === 'curated');
       loadMoreWrap.style.display = 'none';
@@ -684,7 +663,7 @@
       try {
         const res = await fetch(
           `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed.url)}`,
-          { signal: AbortSignal.timeout(15000) }
+          { signal: AbortSignal.timeout(7000) }
         );
         if (res.ok) {
           const data = await res.json();
@@ -706,22 +685,18 @@
             });
           }
         }
-      } catch (err) {
-        console.warn(`rss2json failed for ${feed.name}, trying Apps Script proxy...`);
-      }
+      } catch (_) {}
 
       try {
         const proxyUrl = `${SCRIPT_URL}?action=rss&url=${encodeURIComponent(feed.url)}${bypassCache ? '&bypass=1' : ''}`;
-        const res = await fetch(proxyUrl, { signal: AbortSignal.timeout(15000) });
+        const res = await fetch(proxyUrl, { signal: AbortSignal.timeout(8000) });
         const text = await res.text();
         const data = JSON.parse(text);
         if (res.ok && data.status === 'ok' && data.xml) {
           const parsed = parseXmlFeed(data.xml, feed.name);
           if (parsed.length) return parsed;
         }
-      } catch (err) {
-        console.warn(`Apps Script proxy failed for ${feed.name}, trying CORS XML proxies...`);
-      }
+      } catch (_) {}
 
       const proxies = [
         `https://api.allorigins.win/raw?url=${encodeURIComponent(feed.url)}`,
@@ -731,14 +706,13 @@
       let lastErr = null;
       for (const proxyUrl of proxies) {
         try {
-          const res = await fetch(proxyUrl, { signal: AbortSignal.timeout(18000) });
+          const res = await fetch(proxyUrl, { signal: AbortSignal.timeout(8000) });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const xmlText = await res.text();
           const parsed = parseXmlFeed(xmlText, feed.name);
           if (parsed.length) return parsed;
         } catch (err) {
           lastErr = err;
-          console.warn(`Proxy failed for ${feed.name}: ${err.message || err}`);
         }
       }
 
@@ -746,6 +720,7 @@
     }
 
     async function loadRssFeed(forceRefresh) {
+      const gen = ++loadGeneration;
       currentView = 'rss';
       document.getElementById('tabRss').classList.add('active');
       document.getElementById('tabCurated').classList.remove('active');
@@ -773,18 +748,25 @@
           RSS_FEEDS.map(async f => {
             try {
               const items = await fetchSingleFeed(f, forceRefresh);
+              if (gen !== loadGeneration) return;
               okCount++;
               workingItems = mergeAndSort(workingItems, items);
-              saveArchive(workingItems);
               currentArticles = workingItems;
-              renderVisibleRss();
+              scheduleRenderRss(false);
             } catch (err) {
+              if (gen !== loadGeneration) return;
               failCount++;
               failedNames.push(f.name);
             }
-            statusBar.textContent = `Loading: ${okCount + failCount}/${RSS_FEEDS.length} feeds checked (${okCount} ok, ${failCount} failed) — showing latest ${Math.min(workingItems.length, LATEST_LIMIT)} articles`;
+            if (gen === loadGeneration) {
+              statusBar.textContent = `Loading: ${okCount + failCount}/${RSS_FEEDS.length} feeds checked (${okCount} ok, ${failCount} failed) — showing latest ${Math.min(workingItems.length, LATEST_LIMIT)} articles`;
+            }
           })
         );
+
+        if (gen !== loadGeneration) return;
+        saveArchive(workingItems);
+        renderVisibleRss();
 
         const failSummary = failedNames.length ? ` | Failed: ${failedNames.join(', ')}` : '';
         statusBar.textContent = `Showing latest ${Math.min(currentArticles.length, LATEST_LIMIT)} chronological articles (${okCount}/${RSS_FEEDS.length} feeds updated${failSummary})`;
@@ -796,14 +778,16 @@
 
         try {
           const items = await fetchSingleFeed(feed, forceRefresh);
+          if (gen !== loadGeneration) return;
           items.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
           currentArticles = items;
-
           saveArchive(mergeAndSort(loadArchive(), items));
           renderVisibleRss();
           statusBar.textContent = `Showing ${items.length} chronological articles from ${feed.name}`;
         } catch (err) {
-          statusBar.textContent = `Failed to load ${feed.name}: ${err.message}`;
+          if (gen === loadGeneration) {
+            statusBar.textContent = `Failed to load ${feed.name}: ${err.message}`;
+          }
         }
       }
     }
@@ -857,9 +841,7 @@
 
         const htmlContent = item.descriptionHtml || sanitizeHtml(item.description || '');
         card.querySelector('.article-text').innerHTML = htmlContent;
-        grid.appendChild(card);
-
-        paginateCard(card, item);
+        frag.appendChild(card);
 
         const btn = card.querySelector(`#btn_${idx}`);
         const sel = card.querySelector(`#cat_${idx}`);
@@ -875,6 +857,13 @@
             thumbnail: item.thumbnail
           }, btn);
         });
+      });
+
+      grid.appendChild(frag);
+      grid.querySelectorAll('article.card:not(.card-continuation)').forEach(card => {
+        const idx = Number(card.querySelector('[id^="btn_"]')?.id?.replace('btn_', ''));
+        const item = filtered[idx];
+        if (item) paginateCard(card, item);
       });
 
       renderedCount += slice.length;
@@ -919,6 +908,8 @@
 
     function renderCuratedItems(items) {
       grid.innerHTML = '';
+      const frag = document.createDocumentFragment();
+
       items.forEach(item => {
         const card = document.createElement('article');
         card.className = 'card';
@@ -940,10 +931,12 @@
         `;
         const htmlContent = item.descriptionHtml || sanitizeHtml(item.description || '');
         card.querySelector('.article-text').innerHTML = htmlContent;
-        grid.appendChild(card);
-
-        paginateCard(card, item);
+        frag.appendChild(card);
       });
+
+      grid.appendChild(frag);
+      const cards = [...grid.querySelectorAll('article.card:not(.card-continuation)')];
+      cards.forEach((card, i) => paginateCard(card, items[i]));
     }
 
     async function loadCuratedItems() {
