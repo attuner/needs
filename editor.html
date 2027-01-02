@@ -131,6 +131,10 @@
       overflow: hidden;
     }
 
+    .card-continuation {
+      grid-template-rows: minmax(0, 1fr) auto;
+    }
+
     .card-top {
       min-width: 0;
     }
@@ -158,11 +162,6 @@
       text-overflow: ellipsis;
     }
 
-    .cont-badge {
-      color: var(--muted);
-      font-weight: 600;
-    }
-
     .card h2 {
       font-size: 0.98rem;
       line-height: 1.35;
@@ -186,12 +185,39 @@
       overflow: hidden;
     }
 
-    .card p {
+    .card .article-text {
       font-size: 0.88rem;
       color: #475569;
       line-height: 1.5;
       text-align: justify;
       overflow-wrap: anywhere;
+    }
+
+    .card .article-text p {
+      margin-bottom: 0.55em;
+    }
+
+    .card .article-text p:last-child {
+      margin-bottom: 0;
+    }
+
+    .card .article-text a {
+      color: var(--primary);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    .card .article-text blockquote {
+      border-left: 2px solid var(--border);
+      padding-left: 10px;
+      color: var(--muted);
+      margin: 0.45em 0;
+    }
+
+    .card .article-text ul,
+    .card .article-text ol {
+      padding-left: 18px;
+      margin: 0.4em 0;
     }
 
     .card-footer {
@@ -308,6 +334,11 @@
     const LATEST_LIMIT = 100;
     const RENDER_BATCH_SIZE = 100;
 
+    const ALLOWED_TAGS = new Set([
+      'P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'SPAN',
+      'A', 'BLOCKQUOTE', 'UL', 'OL', 'LI', 'CODE', 'PRE', 'MARK', 'SUB', 'SUP'
+    ]);
+
     const RSS_FEEDS = [
       { name: 'The Hindu — Top News', url: 'https://www.thehindu.com/news/feeder/default.rss' },
       { name: 'Times of India — Top Stories', url: 'https://timesofindia.indiatimes.com/rssfeedstopstories.cms' },
@@ -353,6 +384,62 @@
       setTimeout(() => (toast.style.display = 'none'), 3000);
     }
 
+    function sanitizeHtml(html) {
+      const template = document.createElement('template');
+      template.innerHTML = html || '';
+
+      const walk = (node) => {
+        const children = [...node.childNodes];
+        for (const child of children) {
+          if (child.nodeType === Node.ELEMENT_NODE) {
+            const tag = child.tagName.toUpperCase();
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IFRAME' || tag === 'OBJECT') {
+              child.remove();
+              continue;
+            }
+
+            if (!ALLOWED_TAGS.has(tag)) {
+              walk(child);
+              const frag = document.createDocumentFragment();
+              while (child.firstChild) frag.appendChild(child.firstChild);
+              child.replaceWith(frag);
+              continue;
+            }
+
+            // Strip unsafe attributes while keeping safe links and inline styling
+            for (const attr of [...child.attributes]) {
+              const name = attr.name.toLowerCase();
+              const val = attr.value.trim();
+              if (name.startsWith('on')) {
+                child.removeAttribute(attr.name);
+              } else if (tag === 'A' && name === 'href') {
+                if (!/^https?:\/\//i.test(val)) child.removeAttribute(attr.name);
+                else {
+                  child.setAttribute('target', '_blank');
+                  child.setAttribute('rel', 'noopener');
+                }
+              } else if (name === 'style') {
+                const safeStyle = val
+                  .split(';')
+                  .map(s => s.trim())
+                  .filter(rule => /^(color|background-color|font-weight|font-style|text-decoration|letter-spacing)\s*:/i.test(rule) && !/expression|url\s*\(/i.test(rule))
+                  .join('; ');
+                if (safeStyle) child.setAttribute('style', safeStyle);
+                else child.removeAttribute('style');
+              } else {
+                child.removeAttribute(attr.name);
+              }
+            }
+
+            walk(child);
+          }
+        }
+      };
+
+      walk(template.content);
+      return template.innerHTML.trim();
+    }
+
     function stripHtml(html) {
       const div = document.createElement('div');
       div.innerHTML = html || '';
@@ -377,71 +464,126 @@
       return dateStr ? String(dateStr).slice(0, 16) : '';
     }
 
-    function createContinuationCard(item, partNumber) {
+    function createContinuationCard(item) {
       const cont = document.createElement('article');
       cont.className = 'card card-continuation';
       cont.innerHTML = `
-        <div class="card-top">
-          <div class="meta">
-            <span class="cont-badge">Continued (${partNumber})</span>
-            <span>${item.source}</span>
-          </div>
-        </div>
         <div class="card-body">
-          <p class="article-text"></p>
+          <div class="article-text"></div>
         </div>
         <div class="card-footer card-footer-cont">
-          <span>← Continued from left</span>
+          <span>${item.source}</span>
           <a href="${item.link}" target="_blank" rel="noopener" style="color:var(--primary); text-decoration:none; font-weight:600;">Read original →</a>
         </div>
       `;
       return cont;
     }
 
-    function paginateCard(card, item) {
-      let currentCard = card;
-      let partNumber = 2;
-      const maxParts = 8;
+    // Moves overflowing DOM nodes (preserving HTML tags/styles) into continuation cards
+    function extractOverflowFragment(container, body) {
+      const overflowFrag = document.createDocumentFragment();
 
-      while (partNumber <= maxParts) {
-        const body = currentCard.querySelector('.card-body');
-        const p = currentCard.querySelector('.article-text');
-        if (!body || !p) break;
-
-        if (p.scrollHeight <= body.clientHeight + 1) break;
-
-        const fullText = p.textContent.trim();
-        const words = fullText.split(/\s+/);
-        if (words.length <= 1) break;
-
-        const availableHeight = body.clientHeight;
-        let low = 1;
-        let high = words.length - 1;
-        let fitCount = 1;
-
-        while (low <= high) {
-          const mid = Math.floor((low + high) / 2);
-          p.textContent = words.slice(0, mid).join(' ');
-          if (p.scrollHeight <= availableHeight) {
-            fitCount = mid;
-            low = mid + 1;
-          } else {
-            high = mid - 1;
+      function spillNode(node) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const text = node.textContent || '';
+          const words = text.split(/(\s+)/);
+          if (words.length <= 1) {
+            overflowFrag.prepend(node);
+            return;
           }
+
+          const spillWords = [];
+          while (words.length > 1 && container.scrollHeight > body.clientHeight + 1) {
+            spillWords.unshift(words.pop());
+            node.textContent = words.join('');
+          }
+
+          if (spillWords.length) {
+            const remText = spillWords.join('').replace(/^\s+/, '');
+            if (remText) overflowFrag.prepend(document.createTextNode(remText));
+          } else {
+            overflowFrag.prepend(node);
+          }
+          return;
         }
 
-        const currentChunk = words.slice(0, fitCount).join(' ');
-        const remainder = words.slice(fitCount).join(' ');
-        p.textContent = currentChunk;
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          const clone = node.cloneNode(false);
+          const childSpill = document.createDocumentFragment();
 
-        if (!remainder) break;
+          while (node.lastChild && container.scrollHeight > body.clientHeight + 1) {
+            const last = node.lastChild;
+            node.removeChild(last);
+            const temp = document.createElement('div');
+            temp.appendChild(last);
+            container.appendChild(temp);
 
-        const nextCard = createContinuationCard(item, partNumber);
-        nextCard.querySelector('.article-text').textContent = remainder;
+            if (container.scrollHeight > body.clientHeight + 1) {
+              temp.remove();
+              // Partial split of last element
+              const partialClone = last.cloneNode(false);
+              const partialHolder = document.createElement('div');
+              partialHolder.className = container.className;
+              partialHolder.style.cssText = container.style.cssText;
+              // Move back into node and split recursively via helper
+              const host = document.createElement('div');
+              host.className = 'article-text';
+              host.appendChild(last);
+              body.appendChild(host);
+
+              const subSpill = extractOverflowFragment(host, body);
+              host.remove();
+
+              if (last.textContent && last.textContent.trim()) {
+                node.appendChild(last);
+              }
+              if (subSpill.childNodes.length) {
+                const restClone = last.cloneNode(false);
+                restClone.appendChild(subSpill);
+                childSpill.prepend(restClone);
+              }
+              break;
+            } else {
+              temp.remove();
+              childSpill.prepend(last);
+            }
+          }
+
+          if (childSpill.childNodes.length) {
+            clone.appendChild(childSpill);
+            overflowFrag.prepend(clone);
+          }
+        }
+      }
+
+      while (container.lastChild && container.scrollHeight > body.clientHeight + 1) {
+        const last = container.lastChild;
+        spillNode(last);
+      }
+
+      return overflowFrag;
+    }
+
+    function paginateCard(card, item) {
+      let currentCard = card;
+      let parts = 1;
+      const maxParts = 8;
+
+      while (parts < maxParts) {
+        const body = currentCard.querySelector('.card-body');
+        const target = currentCard.querySelector('.article-text');
+        if (!body || !target) break;
+        if (target.scrollHeight <= body.clientHeight + 1) break;
+
+        const overflow = extractOverflowFragment(target, body);
+        if (!overflow.childNodes.length) break;
+
+        const nextCard = createContinuationCard(item);
+        nextCard.querySelector('.article-text').appendChild(overflow);
         currentCard.insertAdjacentElement('afterend', nextCard);
 
         currentCard = nextCard;
-        partNumber++;
+        parts++;
       }
     }
 
@@ -529,6 +671,7 @@
           title: node.querySelector('title')?.textContent?.trim() || 'Untitled',
           link,
           description: stripHtml(descRaw),
+          descriptionHtml: sanitizeHtml(descRaw),
           pubDate,
           timestamp,
           source: channelTitle,
@@ -549,10 +692,12 @@
             const sourceName = data.feed?.title || feed.name;
             return data.items.map(it => {
               const pubDate = it.pubDate || '';
+              const descRaw = it.description || it.content || '';
               return {
                 title: it.title || 'Untitled',
                 link: it.link || '',
-                description: stripHtml(it.description || it.content || ''),
+                description: stripHtml(descRaw),
+                descriptionHtml: sanitizeHtml(descRaw),
                 pubDate,
                 timestamp: parseTimestamp(pubDate),
                 source: sourceName,
@@ -684,6 +829,7 @@
     function showMoreArticles() {
       const filtered = getFilteredArticles();
       const slice = filtered.slice(renderedCount, renderedCount + RENDER_BATCH_SIZE);
+      const frag = document.createDocumentFragment();
       const catOptions = CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
 
       slice.forEach((item, offset) => {
@@ -701,7 +847,7 @@
             <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
           </div>
           <div class="card-body">
-            <p class="article-text"></p>
+            <div class="article-text"></div>
           </div>
           <div class="card-footer">
             <select id="cat_${idx}">${catOptions}</select>
@@ -709,7 +855,8 @@
           </div>
         `;
 
-        card.querySelector('.article-text').textContent = item.description || '';
+        const htmlContent = item.descriptionHtml || sanitizeHtml(item.description || '');
+        card.querySelector('.article-text').innerHTML = htmlContent;
         grid.appendChild(card);
 
         paginateCard(card, item);
@@ -721,6 +868,7 @@
             title: item.title,
             link: item.link,
             description: item.description,
+            descriptionHtml: htmlContent,
             pubDate: item.pubDate || '',
             source: item.source,
             category: sel.value,
@@ -783,14 +931,15 @@
             <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
           </div>
           <div class="card-body">
-            <p class="article-text"></p>
+            <div class="article-text"></div>
           </div>
           <div class="card-footer" style="justify-content:space-between;">
             <span style="font-size:0.78rem; color:var(--muted);">${item.pubDate ? String(item.pubDate).slice(0, 16) : ''}</span>
             <button class="danger" onclick="deleteItem('${item.id}')">Remove</button>
           </div>
         `;
-        card.querySelector('.article-text').textContent = item.description || '';
+        const htmlContent = item.descriptionHtml || sanitizeHtml(item.description || '');
+        card.querySelector('.article-text').innerHTML = htmlContent;
         grid.appendChild(card);
 
         paginateCard(card, item);
