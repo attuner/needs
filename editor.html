@@ -131,11 +131,6 @@
       overflow: hidden;
     }
 
-    .card-continuation {
-      border-left: 3px solid var(--primary);
-      grid-template-rows: auto minmax(0, 1fr) auto;
-    }
-
     .card-top {
       min-width: 0;
     }
@@ -164,7 +159,7 @@
     }
 
     .cont-badge {
-      color: var(--primary);
+      color: var(--muted);
       font-weight: 600;
     }
 
@@ -391,7 +386,6 @@
             <span class="cont-badge">Continued (${partNumber})</span>
             <span>${item.source}</span>
           </div>
-          <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
         </div>
         <div class="card-body">
           <p class="article-text"></p>
@@ -404,18 +398,16 @@
       return cont;
     }
 
-    // Flows overflowing paragraph text into new continuation cards to the right
     function paginateCard(card, item) {
       let currentCard = card;
       let partNumber = 2;
-      const maxParts = 8; // safety guard against malformed mega-feeds
+      const maxParts = 8;
 
       while (partNumber <= maxParts) {
         const body = currentCard.querySelector('.card-body');
         const p = currentCard.querySelector('.article-text');
         if (!body || !p) break;
 
-        // If everything fits inside this card, we are done
         if (p.scrollHeight <= body.clientHeight + 1) break;
 
         const fullText = p.textContent.trim();
@@ -720,7 +712,6 @@
         card.querySelector('.article-text').textContent = item.description || '';
         grid.appendChild(card);
 
-        // Split overflow into continuation card(s) immediately to the right
         paginateCard(card, item);
 
         const btn = card.querySelector(`#btn_${idx}`);
