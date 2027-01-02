@@ -257,6 +257,7 @@
     const CATEGORIES = ['Updates', 'Knowing'];
     const ARCHIVE_KEY = 'rss_editor_archive_v1';
     const MAX_ARCHIVE_ITEMS = 1500;
+    const LATEST_LIMIT = 100;
     const RENDER_BATCH_SIZE = 100;
 
     const RSS_FEEDS = [
@@ -416,40 +417,69 @@
     }
 
     async function fetchSingleFeed(feed, bypassCache) {
-      // 1) Primary: Google Apps Script proxy
+      // 1) Primary: rss2json (fastest & most reliable in browser)
+      try {
+        const res = await fetch(
+          `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed.url)}`,
+          { signal: AbortSignal.timeout(15000) }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (data.status === 'ok' && Array.isArray(data.items) && data.items.length) {
+            const sourceName = data.feed?.title || feed.name;
+            return data.items.map(it => {
+              const pubDate = it.pubDate || '';
+              return {
+                title: it.title || 'Untitled',
+                link: it.link || '',
+                description: stripHtml(it.description || it.content || ''),
+                pubDate,
+                timestamp: parseTimestamp(pubDate),
+                source: sourceName,
+                thumbnail: it.thumbnail || (it.enclosure && it.enclosure.link) || ''
+              };
+            });
+          }
+        }
+      } catch (err) {
+        console.warn(`rss2json failed for ${feed.name}, trying Apps Script proxy...`);
+      }
+
+      // 2) Fallback: Google Apps Script proxy
       try {
         const proxyUrl = `${SCRIPT_URL}?action=rss&url=${encodeURIComponent(feed.url)}${bypassCache ? '&bypass=1' : ''}`;
-        const res = await fetch(proxyUrl);
+        const res = await fetch(proxyUrl, { signal: AbortSignal.timeout(15000) });
         const text = await res.text();
         const data = JSON.parse(text);
         if (res.ok && data.status === 'ok' && data.xml) {
           const parsed = parseXmlFeed(data.xml, feed.name);
           if (parsed.length) return parsed;
         }
-      } catch (_) {}
-
-      // 2) Fallback: rss2json
-      const res = await fetch(
-        `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed.url)}`
-      );
-      const text = await res.text();
-      const data = JSON.parse(text);
-      if (res.ok && data.status === 'ok' && Array.isArray(data.items) && data.items.length) {
-        const sourceName = data.feed?.title || feed.name;
-        return data.items.map(it => {
-          const pubDate = it.pubDate || '';
-          return {
-            title: it.title || 'Untitled',
-            link: it.link || '',
-            description: stripHtml(it.description || it.content || ''),
-            pubDate,
-            timestamp: parseTimestamp(pubDate),
-            source: sourceName,
-            thumbnail: it.thumbnail || (it.enclosure && it.enclosure.link) || ''
-          };
-        });
+      } catch (err) {
+        console.warn(`Apps Script proxy failed for ${feed.name}, trying CORS XML proxies...`);
       }
-      throw new Error('Failed to load ' + feed.name);
+
+      // 3 & 4) Fallbacks: raw CORS XML proxies (allorigins.win & corsproxy.io)
+      const proxies = [
+        `https://api.allorigins.win/raw?url=${encodeURIComponent(feed.url)}`,
+        `https://corsproxy.io/?${encodeURIComponent(feed.url)}`
+      ];
+
+      let lastErr = null;
+      for (const proxyUrl of proxies) {
+        try {
+          const res = await fetch(proxyUrl, { signal: AbortSignal.timeout(18000) });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const xmlText = await res.text();
+          const parsed = parseXmlFeed(xmlText, feed.name);
+          if (parsed.length) return parsed;
+        } catch (err) {
+          lastErr = err;
+          console.warn(`Proxy failed for ${feed.name}: ${err.message || err}`);
+        }
+      }
+
+      throw new Error(`Failed to load ${feed.name}${lastErr ? ': ' + lastErr.message : ''}`);
     }
 
     async function loadRssFeed(forceRefresh) {
@@ -472,29 +502,30 @@
           grid.innerHTML = '';
         }
 
-        const results = await Promise.allSettled(
-          RSS_FEEDS.map(f => fetchSingleFeed(f, forceRefresh))
-        );
-
-        const freshItems = [];
         let okCount = 0;
         let failCount = 0;
+        const failedNames = [];
+        let workingItems = forceRefresh ? [] : [...cachedArchive];
 
-        results.forEach(r => {
-          if (r.status === 'fulfilled') {
-            okCount++;
-            freshItems.push(...r.value);
-          } else {
-            failCount++;
-          }
-        });
+        await Promise.allSettled(
+          RSS_FEEDS.map(async f => {
+            try {
+              const items = await fetchSingleFeed(f, forceRefresh);
+              okCount++;
+              workingItems = mergeAndSort(workingItems, items);
+              saveArchive(workingItems);
+              currentArticles = workingItems;
+              renderVisibleRss();
+            } catch (err) {
+              failCount++;
+              failedNames.push(f.name);
+            }
+            statusBar.textContent = `Loading: ${okCount + failCount}/${RSS_FEEDS.length} feeds checked (${okCount} ok, ${failCount} failed) — showing latest ${Math.min(workingItems.length, LATEST_LIMIT)} articles`;
+          })
+        );
 
-        const merged = mergeAndSort(cachedArchive, freshItems);
-        saveArchive(merged);
-        currentArticles = merged;
-        renderVisibleRss();
-
-        statusBar.textContent = `Showing ${merged.length} chronological articles (${okCount}/${RSS_FEEDS.length} feeds updated${failCount ? `, ${failCount} failed` : ''})`;
+        const failSummary = failedNames.length ? ` | Failed: ${failedNames.join(', ')}` : '';
+        statusBar.textContent = `Showing latest ${Math.min(currentArticles.length, LATEST_LIMIT)} chronological articles (${okCount}/${RSS_FEEDS.length} feeds updated${failSummary})`;
       } else {
         const feed = RSS_FEEDS[Number(selection)];
         statusBar.textContent = `Loading ${feed.name}...`;
@@ -518,8 +549,9 @@
 
     function getFilteredArticles() {
       const q = document.getElementById('searchInput').value.trim().toLowerCase();
-      if (!q) return currentArticles;
-      return currentArticles.filter(it =>
+      const baseList = currentArticles.slice(0, LATEST_LIMIT);
+      if (!q) return baseList;
+      return baseList.filter(it =>
         (it.title || '').toLowerCase().includes(q) ||
         (it.description || '').toLowerCase().includes(q) ||
         (it.source || '').toLowerCase().includes(q)
