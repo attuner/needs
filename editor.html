@@ -16,6 +16,7 @@
       --success: #16a34a;
       --danger: #dc2626;
       --border: #e2e8f0;
+      --card-height: 460px;
     }
 
     * {
@@ -100,8 +101,22 @@
       max-width: 1180px;
       margin: 0 auto;
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      grid-template-columns: minmax(0, 1fr);
       gap: 16px;
+    }
+
+    /* Tablet: up to 2 cards per row */
+    @media (min-width: 768px) {
+      .grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    /* Desktop: up to 3 cards per row */
+    @media (min-width: 1024px) {
+      .grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
     }
 
     .card {
@@ -109,18 +124,24 @@
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 16px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 12px;
+      height: var(--card-height);
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      gap: 10px;
+      overflow: hidden;
+    }
+
+    .card-top {
+      min-width: 0;
     }
 
     .card img {
       width: 100%;
-      height: 160px;
+      height: 132px;
       object-fit: cover;
       border-radius: 8px;
       background: #e2e8f0;
+      display: block;
     }
 
     .meta {
@@ -131,9 +152,19 @@
       gap: 8px;
     }
 
+    .meta span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
     .card h2 {
-      font-size: 1rem;
-      line-height: 1.4;
+      font-size: 0.98rem;
+      line-height: 1.35;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
     }
 
     .card h2 a {
@@ -145,24 +176,39 @@
       color: var(--primary);
     }
 
+    /* Two-row continuation container inside the fixed-height card */
+    .card-copy-rows {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      gap: 8px;
+      min-height: 0;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
     .card p {
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       color: #475569;
       line-height: 1.45;
       text-align: justify;
+      overflow-wrap: anywhere;
+    }
+
+    .card-copy-row-2:empty {
+      display: none;
     }
 
     .card-footer {
       display: flex;
       gap: 8px;
       align-items: center;
-      margin-top: auto;
       padding-top: 8px;
       border-top: 1px solid var(--border);
     }
 
     .card-footer select {
       flex: 1;
+      min-width: 0;
     }
 
     .status-bar {
@@ -284,7 +330,6 @@
     let currentArticles = [];
     let renderedCount = 0;
 
-    // Default option: All sources combined chronologically
     const allOpt = document.createElement('option');
     allOpt.value = 'ALL';
     allOpt.textContent = '🌐 All Sources (Chronological)';
@@ -329,6 +374,56 @@
       return dateStr ? String(dateStr).slice(0, 16) : '';
     }
 
+    // Splits long text across two grid rows inside the fixed-height card
+    function balanceCardParagraphs(card) {
+      const row1 = card.querySelector('.card-copy-row-1');
+      const row2 = card.querySelector('.card-copy-row-2');
+      if (!row1 || !row2) return;
+
+      const fullText = (row1.dataset.fullText || row1.textContent || '').trim();
+      row1.dataset.fullText = fullText;
+      row1.textContent = fullText;
+      row2.textContent = '';
+
+      if (!fullText) return;
+
+      const words = fullText.split(/\s+/);
+      if (words.length < 18) return;
+
+      const targetLines = 4;
+      const lineHeight = parseFloat(getComputedStyle(row1).lineHeight) || 20;
+      const maxRow1Height = lineHeight * targetLines;
+
+      let low = 1;
+      let high = words.length - 1;
+      let splitAt = words.length;
+
+      while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        row1.textContent = words.slice(0, mid).join(' ');
+        if (row1.scrollHeight <= maxRow1Height) {
+          splitAt = mid;
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+      }
+
+      if (splitAt < words.length) {
+        row1.textContent = words.slice(0, splitAt).join(' ');
+        row2.textContent = words.slice(splitAt).join(' ');
+      }
+    }
+
+    function rebalanceAllCards() {
+      grid.querySelectorAll('.card').forEach(balanceCardParagraphs);
+    }
+
+    window.addEventListener('resize', () => {
+      clearTimeout(window.__cardResizeTimer);
+      window.__cardResizeTimer = setTimeout(rebalanceAllCards, 120);
+    });
+
     function loadArchive() {
       try {
         const raw = localStorage.getItem(ARCHIVE_KEY);
@@ -343,7 +438,6 @@
       try {
         localStorage.setItem(ARCHIVE_KEY, JSON.stringify(items.slice(0, MAX_ARCHIVE_ITEMS)));
       } catch (_) {
-        // Trim aggressively if localStorage quota is hit
         try {
           localStorage.setItem(ARCHIVE_KEY, JSON.stringify(items.slice(0, 600)));
         } catch (__) {}
@@ -387,7 +481,7 @@
         doc.querySelector('channel > title')?.textContent?.trim() || fallbackName;
 
       const nodes = [...doc.querySelectorAll('item, entry')];
-      const items = nodes.map(node => {
+      return nodes.map(node => {
         const linkEl = node.querySelector('link');
         const link =
           linkEl?.getAttribute('href') || linkEl?.textContent?.trim() || '';
@@ -411,12 +505,9 @@
           thumbnail: mediaThumb
         };
       });
-
-      return items;
     }
 
     async function fetchSingleFeed(feed, bypassCache) {
-      // 1) Primary: rss2json (fastest & most reliable in browser)
       try {
         const res = await fetch(
           `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed.url)}`,
@@ -444,7 +535,6 @@
         console.warn(`rss2json failed for ${feed.name}, trying Apps Script proxy...`);
       }
 
-      // 2) Fallback: Google Apps Script proxy
       try {
         const proxyUrl = `${SCRIPT_URL}?action=rss&url=${encodeURIComponent(feed.url)}${bypassCache ? '&bypass=1' : ''}`;
         const res = await fetch(proxyUrl, { signal: AbortSignal.timeout(15000) });
@@ -458,7 +548,6 @@
         console.warn(`Apps Script proxy failed for ${feed.name}, trying CORS XML proxies...`);
       }
 
-      // 3 & 4) Fallbacks: raw CORS XML proxies (allorigins.win & corsproxy.io)
       const proxies = [
         `https://api.allorigins.win/raw?url=${encodeURIComponent(feed.url)}`,
         `https://corsproxy.io/?${encodeURIComponent(feed.url)}`
@@ -490,7 +579,6 @@
       const isAll = selection === 'ALL';
 
       if (isAll) {
-        // Show archived items immediately for fast UX
         const cachedArchive = loadArchive();
         if (cachedArchive.length && !forceRefresh) {
           currentArticles = cachedArchive;
@@ -536,7 +624,6 @@
           items.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
           currentArticles = items;
 
-          // Also merge into cumulative archive
           saveArchive(mergeAndSort(loadArchive(), items));
           renderVisibleRss();
           statusBar.textContent = `Showing ${items.length} chronological articles from ${feed.name}`;
@@ -576,20 +663,26 @@
         card.className = 'card';
 
         card.innerHTML = `
-          <div>
+          <div class="card-top">
             ${item.thumbnail ? `<img src="${item.thumbnail}" loading="lazy" alt="" onerror="this.style.display='none'">` : ''}
             <div class="meta" style="margin-top:8px;">
               <span>${item.source}</span>
               <span>${formatDisplayDate(item.pubDate, item.timestamp)}</span>
             </div>
             <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
-            <p style="margin-top:6px;">${item.description}</p>
+          </div>
+          <div class="card-copy-rows">
+            <p class="card-copy-row-1" data-full-text="${(item.description || '').replace(/"/g, '&quot;')}"></p>
+            <p class="card-copy-row-2"></p>
           </div>
           <div class="card-footer">
             <select id="cat_${idx}">${catOptions}</select>
             <button class="primary" id="btn_${idx}">Add to Reader</button>
           </div>
         `;
+
+        const row1 = card.querySelector('.card-copy-row-1');
+        row1.textContent = item.description || '';
 
         frag.appendChild(card);
 
@@ -609,6 +702,7 @@
       });
 
       grid.appendChild(frag);
+      rebalanceAllCards();
       renderedCount += slice.length;
 
       const remaining = filtered.length - renderedCount;
@@ -663,21 +757,26 @@
           const card = document.createElement('article');
           card.className = 'card';
           card.innerHTML = `
-            <div>
+            <div class="card-top">
               <div class="meta">
                 <strong style="color:var(--primary);">${item.category}</strong>
                 <span>${item.source}</span>
               </div>
               <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
-              <p style="margin-top:6px;">${item.description}</p>
+            </div>
+            <div class="card-copy-rows">
+              <p class="card-copy-row-1" data-full-text="${(item.description || '').replace(/"/g, '&quot;')}"></p>
+              <p class="card-copy-row-2"></p>
             </div>
             <div class="card-footer" style="justify-content:space-between;">
               <span style="font-size:0.78rem; color:var(--muted);">${item.pubDate ? String(item.pubDate).slice(0, 16) : ''}</span>
               <button class="danger" onclick="deleteItem('${item.id}')">Remove</button>
             </div>
           `;
+          card.querySelector('.card-copy-row-1').textContent = item.description || '';
           grid.appendChild(card);
         });
+        rebalanceAllCards();
       } catch (err) {
         statusBar.textContent = 'Failed to fetch forwarded items.';
       }
@@ -700,7 +799,6 @@
       }
     }
 
-    // Initial load: all sources chronologically
     loadRssFeed(false);
   </script>
 </body>
