@@ -131,6 +131,11 @@
       overflow: hidden;
     }
 
+    .card-continuation {
+      border-left: 3px solid var(--primary);
+      grid-template-rows: auto minmax(0, 1fr) auto;
+    }
+
     .card-top {
       min-width: 0;
     }
@@ -158,6 +163,11 @@
       text-overflow: ellipsis;
     }
 
+    .cont-badge {
+      color: var(--primary);
+      font-weight: 600;
+    }
+
     .card h2 {
       font-size: 0.98rem;
       line-height: 1.35;
@@ -176,26 +186,17 @@
       color: var(--primary);
     }
 
-    /* Two-row continuation container inside the fixed-height card */
-    .card-copy-rows {
-      display: grid;
-      grid-template-rows: auto 1fr;
-      gap: 8px;
+    .card-body {
       min-height: 0;
-      overflow-y: auto;
-      padding-right: 2px;
+      overflow: hidden;
     }
 
     .card p {
-      font-size: 0.86rem;
+      font-size: 0.88rem;
       color: #475569;
-      line-height: 1.45;
+      line-height: 1.5;
       text-align: justify;
       overflow-wrap: anywhere;
-    }
-
-    .card-copy-row-2:empty {
-      display: none;
     }
 
     .card-footer {
@@ -209,6 +210,12 @@
     .card-footer select {
       flex: 1;
       min-width: 0;
+    }
+
+    .card-footer-cont {
+      font-size: 0.78rem;
+      color: var(--muted);
+      justify-content: space-between;
     }
 
     .status-bar {
@@ -329,6 +336,7 @@
     let currentView = 'rss';
     let currentArticles = [];
     let renderedCount = 0;
+    let currentCuratedItems = [];
 
     const allOpt = document.createElement('option');
     allOpt.value = 'ALL';
@@ -374,54 +382,84 @@
       return dateStr ? String(dateStr).slice(0, 16) : '';
     }
 
-    // Splits long text across two grid rows inside the fixed-height card
-    function balanceCardParagraphs(card) {
-      const row1 = card.querySelector('.card-copy-row-1');
-      const row2 = card.querySelector('.card-copy-row-2');
-      if (!row1 || !row2) return;
+    function createContinuationCard(item, partNumber) {
+      const cont = document.createElement('article');
+      cont.className = 'card card-continuation';
+      cont.innerHTML = `
+        <div class="card-top">
+          <div class="meta">
+            <span class="cont-badge">Continued (${partNumber})</span>
+            <span>${item.source}</span>
+          </div>
+          <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
+        </div>
+        <div class="card-body">
+          <p class="article-text"></p>
+        </div>
+        <div class="card-footer card-footer-cont">
+          <span>← Continued from left</span>
+          <a href="${item.link}" target="_blank" rel="noopener" style="color:var(--primary); text-decoration:none; font-weight:600;">Read original →</a>
+        </div>
+      `;
+      return cont;
+    }
 
-      const fullText = (row1.dataset.fullText || row1.textContent || '').trim();
-      row1.dataset.fullText = fullText;
-      row1.textContent = fullText;
-      row2.textContent = '';
+    // Flows overflowing paragraph text into new continuation cards to the right
+    function paginateCard(card, item) {
+      let currentCard = card;
+      let partNumber = 2;
+      const maxParts = 8; // safety guard against malformed mega-feeds
 
-      if (!fullText) return;
+      while (partNumber <= maxParts) {
+        const body = currentCard.querySelector('.card-body');
+        const p = currentCard.querySelector('.article-text');
+        if (!body || !p) break;
 
-      const words = fullText.split(/\s+/);
-      if (words.length < 18) return;
+        // If everything fits inside this card, we are done
+        if (p.scrollHeight <= body.clientHeight + 1) break;
 
-      const targetLines = 4;
-      const lineHeight = parseFloat(getComputedStyle(row1).lineHeight) || 20;
-      const maxRow1Height = lineHeight * targetLines;
+        const fullText = p.textContent.trim();
+        const words = fullText.split(/\s+/);
+        if (words.length <= 1) break;
 
-      let low = 1;
-      let high = words.length - 1;
-      let splitAt = words.length;
+        const availableHeight = body.clientHeight;
+        let low = 1;
+        let high = words.length - 1;
+        let fitCount = 1;
 
-      while (low <= high) {
-        const mid = Math.floor((low + high) / 2);
-        row1.textContent = words.slice(0, mid).join(' ');
-        if (row1.scrollHeight <= maxRow1Height) {
-          splitAt = mid;
-          low = mid + 1;
-        } else {
-          high = mid - 1;
+        while (low <= high) {
+          const mid = Math.floor((low + high) / 2);
+          p.textContent = words.slice(0, mid).join(' ');
+          if (p.scrollHeight <= availableHeight) {
+            fitCount = mid;
+            low = mid + 1;
+          } else {
+            high = mid - 1;
+          }
         }
-      }
 
-      if (splitAt < words.length) {
-        row1.textContent = words.slice(0, splitAt).join(' ');
-        row2.textContent = words.slice(splitAt).join(' ');
+        const currentChunk = words.slice(0, fitCount).join(' ');
+        const remainder = words.slice(fitCount).join(' ');
+        p.textContent = currentChunk;
+
+        if (!remainder) break;
+
+        const nextCard = createContinuationCard(item, partNumber);
+        nextCard.querySelector('.article-text').textContent = remainder;
+        currentCard.insertAdjacentElement('afterend', nextCard);
+
+        currentCard = nextCard;
+        partNumber++;
       }
     }
 
-    function rebalanceAllCards() {
-      grid.querySelectorAll('.card').forEach(balanceCardParagraphs);
-    }
-
+    let resizeTimer;
     window.addEventListener('resize', () => {
-      clearTimeout(window.__cardResizeTimer);
-      window.__cardResizeTimer = setTimeout(rebalanceAllCards, 120);
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (currentView === 'rss') renderVisibleRss();
+        else renderCuratedItems(currentCuratedItems);
+      }, 180);
     });
 
     function loadArchive() {
@@ -654,7 +692,6 @@
     function showMoreArticles() {
       const filtered = getFilteredArticles();
       const slice = filtered.slice(renderedCount, renderedCount + RENDER_BATCH_SIZE);
-      const frag = document.createDocumentFragment();
       const catOptions = CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
 
       slice.forEach((item, offset) => {
@@ -671,9 +708,8 @@
             </div>
             <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
           </div>
-          <div class="card-copy-rows">
-            <p class="card-copy-row-1" data-full-text="${(item.description || '').replace(/"/g, '&quot;')}"></p>
-            <p class="card-copy-row-2"></p>
+          <div class="card-body">
+            <p class="article-text"></p>
           </div>
           <div class="card-footer">
             <select id="cat_${idx}">${catOptions}</select>
@@ -681,10 +717,11 @@
           </div>
         `;
 
-        const row1 = card.querySelector('.card-copy-row-1');
-        row1.textContent = item.description || '';
+        card.querySelector('.article-text').textContent = item.description || '';
+        grid.appendChild(card);
 
-        frag.appendChild(card);
+        // Split overflow into continuation card(s) immediately to the right
+        paginateCard(card, item);
 
         const btn = card.querySelector(`#btn_${idx}`);
         const sel = card.querySelector(`#cat_${idx}`);
@@ -701,8 +738,6 @@
         });
       });
 
-      grid.appendChild(frag);
-      rebalanceAllCards();
       renderedCount += slice.length;
 
       const remaining = filtered.length - renderedCount;
@@ -743,6 +778,34 @@
       }
     }
 
+    function renderCuratedItems(items) {
+      grid.innerHTML = '';
+      items.forEach(item => {
+        const card = document.createElement('article');
+        card.className = 'card';
+        card.innerHTML = `
+          <div class="card-top">
+            <div class="meta">
+              <strong style="color:var(--primary);">${item.category}</strong>
+              <span>${item.source}</span>
+            </div>
+            <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
+          </div>
+          <div class="card-body">
+            <p class="article-text"></p>
+          </div>
+          <div class="card-footer" style="justify-content:space-between;">
+            <span style="font-size:0.78rem; color:var(--muted);">${item.pubDate ? String(item.pubDate).slice(0, 16) : ''}</span>
+            <button class="danger" onclick="deleteItem('${item.id}')">Remove</button>
+          </div>
+        `;
+        card.querySelector('.article-text').textContent = item.description || '';
+        grid.appendChild(card);
+
+        paginateCard(card, item);
+      });
+    }
+
     async function loadCuratedItems() {
       statusBar.textContent = 'Loading forwarded items from Google Sheet...';
       grid.innerHTML = '';
@@ -751,32 +814,9 @@
         const res = await fetch(SCRIPT_URL);
         const data = await res.json();
         const items = data.items || [];
+        currentCuratedItems = items;
         statusBar.textContent = `${items.length} forwarded item(s) synced in Reader`;
-
-        items.forEach(item => {
-          const card = document.createElement('article');
-          card.className = 'card';
-          card.innerHTML = `
-            <div class="card-top">
-              <div class="meta">
-                <strong style="color:var(--primary);">${item.category}</strong>
-                <span>${item.source}</span>
-              </div>
-              <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
-            </div>
-            <div class="card-copy-rows">
-              <p class="card-copy-row-1" data-full-text="${(item.description || '').replace(/"/g, '&quot;')}"></p>
-              <p class="card-copy-row-2"></p>
-            </div>
-            <div class="card-footer" style="justify-content:space-between;">
-              <span style="font-size:0.78rem; color:var(--muted);">${item.pubDate ? String(item.pubDate).slice(0, 16) : ''}</span>
-              <button class="danger" onclick="deleteItem('${item.id}')">Remove</button>
-            </div>
-          `;
-          card.querySelector('.card-copy-row-1').textContent = item.description || '';
-          grid.appendChild(card);
-        });
-        rebalanceAllCards();
+        renderCuratedItems(items);
       } catch (err) {
         statusBar.textContent = 'Failed to fetch forwarded items.';
       }
