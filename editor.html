@@ -17,6 +17,7 @@
       --danger: #dc2626;
       --border: #e2e8f0;
       --card-height: 460px;
+      --cols: 1;
     }
 
     * {
@@ -107,6 +108,10 @@
 
     /* Tablet: up to 2 cards per row */
     @media (min-width: 768px) {
+      :root {
+        --cols: 2;
+      }
+
       .grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -114,6 +119,10 @@
 
     /* Desktop: up to 3 cards per row */
     @media (min-width: 1024px) {
+      :root {
+        --cols: 3;
+      }
+
       .grid {
         grid-template-columns: repeat(3, minmax(0, 1fr));
       }
@@ -129,6 +138,26 @@
       grid-template-rows: auto minmax(0, 1fr) auto;
       gap: 10px;
       overflow: hidden;
+      min-width: 0;
+    }
+
+    /* Merged single card spanning across overflowing columns */
+    .card.card-merged {
+      grid-column: span var(--span-cols, 1);
+    }
+
+    .card-merged .card-header-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+      align-items: start;
+    }
+
+    @media (min-width: 768px) {
+      .card-merged.has-thumb .card-header-row {
+        grid-template-columns: 220px minmax(0, 1fr);
+        gap: 16px;
+      }
     }
 
     .card-top {
@@ -158,11 +187,6 @@
       text-overflow: ellipsis;
     }
 
-    .cont-badge {
-      color: var(--muted);
-      font-weight: 600;
-    }
-
     .card h2 {
       font-size: 0.98rem;
       line-height: 1.35;
@@ -183,15 +207,25 @@
 
     .card-body {
       min-height: 0;
+      height: 100%;
       overflow: hidden;
     }
 
-    .card p {
+    .card p.article-text {
       font-size: 0.88rem;
       color: #475569;
-      line-height: 1.5;
+      line-height: 1.52;
       text-align: justify;
       overflow-wrap: anywhere;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .card-merged p.article-text {
+      column-count: var(--span-cols, 1);
+      column-gap: 28px;
+      column-rule: 1px solid var(--border);
+      column-fill: auto;
     }
 
     .card-footer {
@@ -205,12 +239,6 @@
     .card-footer select {
       flex: 1;
       min-width: 0;
-    }
-
-    .card-footer-cont {
-      font-size: 0.78rem;
-      color: var(--muted);
-      justify-content: space-between;
     }
 
     .status-bar {
@@ -377,81 +405,43 @@
       return dateStr ? String(dateStr).slice(0, 16) : '';
     }
 
-    function createContinuationCard(item, partNumber) {
-      const cont = document.createElement('article');
-      cont.className = 'card card-continuation';
-      cont.innerHTML = `
-        <div class="card-top">
-          <div class="meta">
-            <span class="cont-badge">Continued (${partNumber})</span>
-            <span>${item.source}</span>
-          </div>
-        </div>
-        <div class="card-body">
-          <p class="article-text"></p>
-        </div>
-        <div class="card-footer card-footer-cont">
-          <span>← Continued from left</span>
-          <a href="${item.link}" target="_blank" rel="noopener" style="color:var(--primary); text-decoration:none; font-weight:600;">Read original →</a>
-        </div>
-      `;
-      return cont;
+    function getActiveColumnCount() {
+      const cols = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--cols'), 10);
+      return Number.isFinite(cols) && cols >= 1 ? cols : 1;
     }
 
-    function paginateCard(card, item) {
-      let currentCard = card;
-      let partNumber = 2;
-      const maxParts = 8;
+    function hasTextOverflow(card) {
+      const body = card.querySelector('.card-body');
+      const p = card.querySelector('.article-text');
+      if (!body || !p) return false;
+      return p.scrollHeight > body.clientHeight + 2 || p.scrollWidth > body.clientWidth + 2;
+    }
 
-      while (partNumber <= maxParts) {
-        const body = currentCard.querySelector('.card-body');
-        const p = currentCard.querySelector('.article-text');
-        if (!body || !p) break;
+    // Expands a card across 2 or 3 grid columns as a single merged card if text overflows
+    function mergeOverflowingCard(card) {
+      const maxCols = getActiveColumnCount();
+      card.classList.remove('card-merged');
+      card.style.removeProperty('--span-cols');
 
-        if (p.scrollHeight <= body.clientHeight + 1) break;
+      if (maxCols <= 1 || !hasTextOverflow(card)) return;
 
-        const fullText = p.textContent.trim();
-        const words = fullText.split(/\s+/);
-        if (words.length <= 1) break;
-
-        const availableHeight = body.clientHeight;
-        let low = 1;
-        let high = words.length - 1;
-        let fitCount = 1;
-
-        while (low <= high) {
-          const mid = Math.floor((low + high) / 2);
-          p.textContent = words.slice(0, mid).join(' ');
-          if (p.scrollHeight <= availableHeight) {
-            fitCount = mid;
-            low = mid + 1;
-          } else {
-            high = mid - 1;
-          }
-        }
-
-        const currentChunk = words.slice(0, fitCount).join(' ');
-        const remainder = words.slice(fitCount).join(' ');
-        p.textContent = currentChunk;
-
-        if (!remainder) break;
-
-        const nextCard = createContinuationCard(item, partNumber);
-        nextCard.querySelector('.article-text').textContent = remainder;
-        currentCard.insertAdjacentElement('afterend', nextCard);
-
-        currentCard = nextCard;
-        partNumber++;
+      for (let span = 2; span <= maxCols; span++) {
+        card.classList.add('card-merged');
+        card.style.setProperty('--span-cols', String(span));
+        // Force layout reflow before checking overflow
+        void card.offsetWidth;
+        if (!hasTextOverflow(card)) break;
       }
+    }
+
+    function mergeAllCards() {
+      grid.querySelectorAll('.card').forEach(mergeOverflowingCard);
     }
 
     let resizeTimer;
     window.addEventListener('resize', () => {
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        if (currentView === 'rss') renderVisibleRss();
-        else renderCuratedItems(currentCuratedItems);
-      }, 180);
+      resizeTimer = setTimeout(mergeAllCards, 150);
     });
 
     function loadArchive() {
@@ -684,21 +674,24 @@
     function showMoreArticles() {
       const filtered = getFilteredArticles();
       const slice = filtered.slice(renderedCount, renderedCount + RENDER_BATCH_SIZE);
+      const frag = document.createDocumentFragment();
       const catOptions = CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
 
       slice.forEach((item, offset) => {
         const idx = renderedCount + offset;
         const card = document.createElement('article');
-        card.className = 'card';
+        card.className = `card${item.thumbnail ? ' has-thumb' : ''}`;
 
         card.innerHTML = `
-          <div class="card-top">
-            ${item.thumbnail ? `<img src="${item.thumbnail}" loading="lazy" alt="" onerror="this.style.display='none'">` : ''}
-            <div class="meta" style="margin-top:8px;">
-              <span>${item.source}</span>
-              <span>${formatDisplayDate(item.pubDate, item.timestamp)}</span>
+          <div class="card-header-row">
+            ${item.thumbnail ? `<img src="${item.thumbnail}" loading="lazy" alt="" onerror="this.style.display='none'; this.closest('.card').classList.remove('has-thumb'); mergeOverflowingCard(this.closest('.card'));">` : ''}
+            <div class="card-top">
+              <div class="meta">
+                <span>${item.source}</span>
+                <span>${formatDisplayDate(item.pubDate, item.timestamp)}</span>
+              </div>
+              <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
             </div>
-            <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
           </div>
           <div class="card-body">
             <p class="article-text"></p>
@@ -710,9 +703,7 @@
         `;
 
         card.querySelector('.article-text').textContent = item.description || '';
-        grid.appendChild(card);
-
-        paginateCard(card, item);
+        frag.appendChild(card);
 
         const btn = card.querySelector(`#btn_${idx}`);
         const sel = card.querySelector(`#cat_${idx}`);
@@ -729,6 +720,8 @@
         });
       });
 
+      grid.appendChild(frag);
+      mergeAllCards();
       renderedCount += slice.length;
 
       const remaining = filtered.length - renderedCount;
@@ -775,12 +768,14 @@
         const card = document.createElement('article');
         card.className = 'card';
         card.innerHTML = `
-          <div class="card-top">
-            <div class="meta">
-              <strong style="color:var(--primary);">${item.category}</strong>
-              <span>${item.source}</span>
+          <div class="card-header-row">
+            <div class="card-top">
+              <div class="meta">
+                <strong style="color:var(--primary);">${item.category}</strong>
+                <span>${item.source}</span>
+              </div>
+              <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
             </div>
-            <h2 style="margin-top:6px;"><a href="${item.link}" target="_blank" rel="noopener">${item.title}</a></h2>
           </div>
           <div class="card-body">
             <p class="article-text"></p>
@@ -792,9 +787,8 @@
         `;
         card.querySelector('.article-text').textContent = item.description || '';
         grid.appendChild(card);
-
-        paginateCard(card, item);
       });
+      mergeAllCards();
     }
 
     async function loadCuratedItems() {
